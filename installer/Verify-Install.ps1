@@ -171,7 +171,8 @@ if ($badLinks.Count -eq 0) {
         $existing = @(Get-Process -Name CamQuay -ErrorAction SilentlyContinue)
         if ($existing.Count) { throw "CamQuay still running before launch [$mode]" }
         $launched = [Diagnostics.Process]::Start($start)
-        if ($launched) { Write-Host "Shell returned PID $($launched.Id)"; $launched.Dispose() }
+        if (!$launched) { throw "No process handle returned for [$mode]" }
+        Write-Host "Shell returned PID $($launched.Id)"
         $diagnose = $mode -eq ' · 诊断'
         $expectedTitle = if ($diagnose) { 'CamQuay 镜港 · 运行自检' } else { 'CamQuay 镜港 · 安防交付助手' }
         $process = $null
@@ -187,9 +188,9 @@ if ($badLinks.Count -eq 0) {
         if (!$process) { throw "Missing main window [$mode]" }
         $hostProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id) AND Name='CamQuay.exe'"
         Write-Host "Window ready: [$($process.MainWindowTitle)] PID $($process.Id) File [$($hostProcess.ExecutablePath)]"
-        if ($hostProcess.ExecutablePath -ne $exe) { throw "Unexpected executable [$mode]" }
+        if ($hostProcess.ExecutablePath -ne $exe -or $process.Id -ne $launched.Id) { throw "Unexpected executable [$mode]" }
         if ($diagnose) {
-            Start-Sleep -Seconds 12
+            Start-Sleep -Seconds 20
         } else {
             $child = $null
             for ($n=0; $n -lt 25; $n++) {
@@ -201,9 +202,14 @@ if ($badLinks.Count -eq 0) {
                 (($child.CommandLine -match '--demo') -ne ($mode -eq ' · 演示'))) { throw "Incorrect engine mode [$mode]" }
             Start-Sleep -Seconds 3
         }
-        if (!$process.CloseMainWindow() -or !$process.WaitForExit(25000) -or $process.ExitCode -ne 0) {
-            throw "Shortcut launch/exit failed [$mode]"
-        }
+        # Only the original Start handle reliably retains an exit code after teardown.
+        $launched.Refresh()
+        if (!$launched.CloseMainWindow()) { throw "Close request failed [$mode]" }
+        if (!$launched.WaitForExit(25000)) { throw "Exit timeout [$mode]" }
+        $statusCode = $launched.ExitCode
+        Write-Host "Exit code for [$mode] = [$statusCode]"
+        if ($null -eq $statusCode -or $statusCode -ne 0) { throw "Unexpected exit status [$mode]" }
+        $launched.Dispose()
         Write-Output "PASS original Start menu shortcut [$mode] launched expected window and exited normally"
         $process.Dispose()
     }
