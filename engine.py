@@ -3,13 +3,14 @@
 import argparse
 import ipaddress
 import json
+import secrets
 import sqlite3
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from core import adapters, onvif, reports
+from core import adapters, onvif, reports, storage
 from core.acceptance import Acceptance
 from core.configuration import Configurator, result as config_result
 from core.network_flow import NetworkChange
@@ -121,6 +122,7 @@ class Engine:
         self.config = Configurator()
         self.network = NetworkChange()
         self.acceptance = Acceptance()
+        self.storage_preview = None
 
     def snapshot(self):
         devices = self.db.devices(self.project)
@@ -379,6 +381,75 @@ class Engine:
             outcome["snapshot"] = self.snapshot()
         return outcome
 
+    def _backup(self, p, verify):
+        if self.demo:
+            raise ValueError("演示模式不访问正式项目库或备份文件")
+        self._confirm_context(p, {"path"})
+        if not isinstance(p["path"], str) or not p["path"]:
+            raise ValueError("请选择独立的项目库备份文件")
+        path = Path(p["path"])
+        if (
+            not path.is_absolute()
+            or path.suffix.lower() != ".sqlite3"
+            or path.resolve() == self.path.resolve()
+            or (path.exists() and self.path.exists() and path.samefile(self.path))
+        ):
+            raise ValueError("请选择独立的 .sqlite3 备份文件，不能使用当前项目库")
+        if verify:
+            from core.backup import verify_backup
+
+            return verify_backup(path)
+        return self.db.backup(path)
+
+    def _storage(self, p, export):
+        if not export:
+            self.storage_preview = None
+        fields = {"project", "demo"}
+        fields.update(
+            {"token", "path"}
+            if export
+            else {"ids", "days", "margin", "diskTB", "groups"}
+        )
+        if (
+            not isinstance(p, dict)
+            or set(p) != fields
+            or p["demo"] is not self.demo
+            or type(p["project"]) is not int
+            or p["project"] != self.project
+        ):
+            raise ValueError("项目、模式或容量参数已改变，请重新估算")
+        devices = self.db.devices(self.project)
+        groups = [(row["id"], row["group"]) for row in devices]
+        if export:
+            if (
+                not self.storage_preview
+                or p["token"] != self.storage_preview[0]["token"]
+                or groups != self.storage_preview[1]
+            ):
+                raise ValueError("设备名单或参数已改变，请重新估算")
+            if not isinstance(p["path"], str) or not p["path"]:
+                raise ValueError("请选择 Excel 文件")
+            from core.storage_report import write_storage
+
+            report = self.storage_preview[0]
+            write_storage(p["path"], report)
+            return report["count"]
+
+        rows = self._selection(p["ids"], devices)
+        params = {k: p[k] for k in ("days", "margin", "diskTB", "groups")}
+        report = storage.calculate(rows, params)
+        project = next(x["name"] for x in self.db.projects() if x["id"] == self.project)
+        report.update(
+            project=self.project,
+            demo=self.demo,
+            projectName=project,
+            whole=len(rows) == len(devices),
+            generated=time.strftime("%Y-%m-%d %H:%M:%S"),
+            token=secrets.token_hex(16),
+        )
+        self.storage_preview = report, groups
+        return report
+
     def _delivery(self, p, export):
         if not isinstance(p, dict):
             raise ValueError("请重新选择验收范围")
@@ -412,6 +483,10 @@ class Engine:
 
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
+        if action in ("backup", "verifyBackup"):
+            return self._backup(p, action == "verifyBackup")
+        if action in ("storage", "storageExport"):
+            return self._storage(p, action == "storageExport")
         if action in ("adapters", "setAdapter"):
             return self._adapters(p, action == "setAdapter")
         if action in ("acceptance", "acceptanceExport"):
@@ -430,6 +505,7 @@ class Engine:
             "configApply",
         ) or (action == "state" and "project" in p):
             self.acceptance.clear()
+            self.storage_preview = None
         if action in ("networkInspect", "networkApply"):
             return self._network(p, action == "networkApply")
         if action in ("configApply", "plan"):

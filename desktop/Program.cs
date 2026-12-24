@@ -150,7 +150,8 @@ internal sealed class MainWindow : Form
                         {
                             // Verified IP changes and brand rule updates include a fresh inventory.
                             var state = data.TryGetProperty("snapshot", out var snapshot) ? snapshot : data;
-                            if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out _))
+                            if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out var devices)
+                                && devices.ValueKind == JsonValueKind.Array)
                             {
                                 demo = state.GetProperty("demo").GetBoolean();
                                 previews.Update(state);
@@ -271,11 +272,26 @@ internal sealed class MainWindow : Form
     {
         if (smoke)
         {
-            const string testFile = "CamQuay-acceptance.xlsx";
-            return action == "acceptanceExport" && demo && !File.Exists(testFile)
+            string testFile = action == "storageExport" ? "CamQuay-storage.xlsx" : "CamQuay-acceptance.xlsx";
+            return (action is "acceptanceExport" or "storageExport") && demo && !File.Exists(testFile)
                 ? Path.GetFullPath(testFile) : null;
         }
+        if (action is "backup" or "verifyBackup")
+        {
+            if (demo) throw new InvalidDataException("演示模式不访问正式项目库。");
+            using FileDialog backup = action == "verifyBackup"
+                ? new OpenFileDialog { Title = "只读校验项目库备份", CheckFileExists = true }
+                : new SaveFileDialog
+                {
+                    Title = "备份所有项目到新文件", FileName = $"镜港项目库-{DateTime.Now:yyyyMMdd-HHmmss}",
+                    OverwritePrompt = false
+                };
+            backup.Filter = "镜港项目库备份 (*.sqlite3)|*.sqlite3";
+            backup.RestoreDirectory = true;
+            return backup.ShowDialog(this) == DialogResult.OK ? backup.FileName : null;
+        }
         var acceptance = action == "acceptanceExport";
+        var storage = action == "storageExport";
         using FileDialog dialog = action is "import" or "acceptance"
             ? new OpenFileDialog
             {
@@ -284,12 +300,13 @@ internal sealed class MainWindow : Form
             }
             : new SaveFileDialog
             {
-                Title = acceptance ? "导出验收报告" : action == "template" ? "保存导入模板" : "导出交付报告",
-                FileName = acceptance ? $"验收报告-{DateTime.Now:yyyyMMdd-HHmmss}" :
+                Title = storage ? "导出容量估算" : acceptance ? "导出验收报告" : action == "template" ? "保存导入模板" : "导出交付报告",
+                FileName = storage ? $"容量估算-{DateTime.Now:yyyyMMdd-HHmmss}" :
+                    acceptance ? $"验收报告-{DateTime.Now:yyyyMMdd-HHmmss}" :
                     action == "template" ? "CamQuay-设备模板" : $"交付报告-{DateTime.Now:yyyyMMdd-HHmm}",
                 OverwritePrompt = true
             };
-        dialog.Filter = acceptance ? "Excel 工作簿 (*.xlsx)|*.xlsx" :
+        dialog.Filter = acceptance || storage ? "Excel 工作簿 (*.xlsx)|*.xlsx" :
             "Excel 工作簿 (*.xlsx)|*.xlsx|CSV 文件 (*.csv)|*.csv";
         dialog.FilterIndex = format == "csv" ? 2 : 1;
         dialog.RestoreDirectory = true;
@@ -328,7 +345,7 @@ internal sealed class MainWindow : Form
                 if (stopping) throw new OperationCanceledException();
                 if (await view.CoreWebView2.ExecuteScriptAsync(expression) == "true") return;
             }
-            while (timer.Elapsed.TotalSeconds < 45);
+            while (timer.Elapsed.TotalSeconds < 55);
             throw new TimeoutException($"等待{description}超时。");
         }
 
@@ -438,6 +455,30 @@ internal sealed class MainWindow : Form
             for (int i = 1; i <= 3; i++)
                 if (book.GetEntry($"xl/worksheets/sheet{i}.xml") is not { Length: > 512 })
                     throw new InvalidDataException("验收报告缺少工作表。");
+        await Click("button[data-nav-storage]", "录像存储");
+        await WaitFor("!!document.querySelector('[data-storage-ready] [data-storage-disks=\"13\"]')", "100 台 30 天容量");
+        await Capture("CamQuay-preview.png");
+        await Click("button[data-theme-toggle]", "切换到深色主题");
+        await WaitFor("document.documentElement.classList.contains('dark') && getComputedStyle(document.documentElement).colorScheme.includes('dark')", "深色主题生效");
+        await Capture("CamQuay-dark.png");
+        await Click("button[data-theme-toggle]", "切换回浅色主题");
+        await WaitFor("!document.documentElement.classList.contains('dark')", "恢复浅色主题");
+        await view.CoreWebView2.ExecuteScriptAsync("""
+            (() => {
+                const input = document.querySelector('input[data-storage-days]');
+                input.value = '45';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            })()
+            """);
+        await WaitFor("!!document.querySelector('button[data-export-storage]:disabled')", "参数修改后阻止旧结果导出");
+        await Click("button[data-recalculate-storage]", "重新计算");
+        await WaitFor("!!document.querySelector('[data-storage-ready][data-storage-days-result=\"45\"] [data-storage-disks=\"19\"]')", "100 台 45 天容量");
+        await Click("button[data-export-storage]", "导出容量估算");
+        await WaitFor("!!document.querySelector('[data-storage-exported]')", "容量估算已保存");
+        using (var book = System.IO.Compression.ZipFile.OpenRead("CamQuay-storage.xlsx"))
+            for (int i = 1; i <= 2; i++)
+                if (book.GetEntry($"xl/worksheets/sheet{i}.xml") is not { Length: > 512 })
+                    throw new InvalidDataException("容量估算缺少工作表。");
         await Click("button[data-nav-adapters]", "品牌适配");
         await WaitFor("!!document.querySelector('[data-adapters-ready][data-adapter-count=\"100\"]')", "演示品牌列表");
         await Capture("CamQuay-adapters.png");
@@ -455,12 +496,12 @@ internal sealed class MainWindow : Form
         await Click("button[data-retry-diagnostics]", "重新自检");
         await WaitFor("!!document.querySelector('[data-diagnostics-ready][data-diagnostics-round=\"2\"]')", "第二次自检");
         await WaitFor("document.querySelectorAll('[data-diagnostic-ok=true]').length === 5", "五项自检通过");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-diagnostics.png");
         await Click("button[data-export-diagnostics]", "导出自检报告");
         await WaitFor("!!document.querySelector('[data-diagnostics-exported]')", "检查自检报告");
         if (diagnostics == null || File.ReadAllText(Diagnostics.FileName) != diagnostics.Text())
             throw new InvalidDataException("自检报告内容不一致。");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, brand rules, toggle, filter and inventory selection, five diagnostics, retry and text export");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, storage calculation, theme switching, two-sheet storage workbook, brand rules, toggle, filter and inventory selection, five diagnostics, retry and text export");
         ExitCode = 0;
         Close();
     }

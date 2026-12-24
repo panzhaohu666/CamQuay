@@ -1,3 +1,5 @@
+@import './dark.css';
+
 * {
   box-sizing: border-box;
 }
@@ -300,6 +302,7 @@ header > svg {
 }
 .select-wrap {
   position: relative;
+  min-width: 0;
   max-width: 46%;
 }
 .select-wrap select {
@@ -308,7 +311,7 @@ header > svg {
   cursor: pointer;
   appearance: none;
   padding: 0 27px 0 4px;
-  max-width: 100%;
+  width: 100%;
   text-overflow: ellipsis;
 }
 .select-wrap svg {
@@ -999,7 +1002,8 @@ code {
     margin-top: 14px;
   }
   aside button {
-    height: 35px;
+    height: 33px;
+    margin-bottom: 2px;
   }
   .stats .stat {
     height: 72px;

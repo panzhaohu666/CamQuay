@@ -5,6 +5,7 @@ import { useNetwork } from './network.ts'
 import { useAcceptance } from './acceptance.ts'
 import { useAdapters } from './adapters.ts'
 import { useDiagnostics } from './diagnostics.ts'
+import { useStorage } from './storage.ts'
 import {
   filterRows,
   selectedRows,
@@ -23,9 +24,11 @@ export type Page =
   | 'config'
   | 'plan'
   | 'history'
+  | 'storage'
   | 'report'
   | 'diagnostics'
 type Dialog =
+  | 'backup'
   | 'edit'
   | 'login'
   | 'group'
@@ -40,6 +43,7 @@ type Dialog =
   | ''
 type RecordRow = Pick<Device, 'id' | 'name' | 'ip' | 'detail' | 'status'>
 type Task = { id: number; time: string; results: RecordRow[] }
+type BackupCounts = { projects: number; devices: number; batches: number; bytes: number }
 export const labels = { online: '在线', offline: '离线', error: '异常', unknown: '未检查' }
 export function workspace() {
   const data = ref<Snapshot>({ demo: false, project: 1, projects: [], devices: [] })
@@ -65,6 +69,8 @@ export function workspace() {
   const configuring = ref(false)
   const loginDevice = ref<Device>()
   const loginDone = ref(false)
+  const backupConsent = ref(false)
+  const backupResult = ref<BackupCounts & { saved: boolean }>()
   const tasks = ref<Task[]>([]),
     taskIndex = ref(0)
   const progress = ref({ done: 0, total: 0, name: '' })
@@ -111,7 +117,7 @@ export function workspace() {
     index.value = Math.min(index.value, pages.value)
   }
   const monitorPaused = computed(() =>
-    ['config', 'report', 'adapters', 'diagnostics'].includes(page.value),
+    ['config', 'report', 'adapters', 'diagnostics', 'storage'].includes(page.value),
   )
   const monitor = useMonitor(
     data,
@@ -149,7 +155,16 @@ export function workspace() {
     () => occupied.value || !!modal.value,
     ask,
   )
-  const panelBusy = computed(() => acceptance.busy || adapters.busy || diagnostics.busy)
+  const storage = useStorage(
+    data,
+    reportRows,
+    computed(() => page.value === 'storage'),
+    () => occupied.value || !!modal.value,
+    ask,
+  )
+  const panelBusy = computed(
+    () => acceptance.busy || adapters.busy || diagnostics.busy || storage.busy,
+  )
   const locked = computed(() => occupied.value || panelBusy.value)
   function canNavigate(dest: Page) {
     return (
@@ -228,6 +243,9 @@ export function workspace() {
   }
   function show(d: Dialog) {
     if (panelBusy.value || network.busy || configuring.value) return
+    if (d === 'backup' && (data.value.demo || locked.value || !ready.value)) return
+    backupResult.value = undefined
+    backupConsent.value = false
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -282,6 +300,28 @@ export function workspace() {
     } finally {
       busy.value = ''
     }
+  }
+  function manageBackup(action: 'backup' | 'verifyBackup') {
+    const snapshot = data.value
+    const saved = action === 'backup'
+    if (snapshot.demo || modal.value !== 'backup' || (saved && !backupConsent.value)) return
+    return run(saved ? '正在备份全部项目' : '正在校验备份', async () => {
+      backupResult.value = undefined
+      const counts = await ask<BackupCounts | null>(action, {
+        project: snapshot.project,
+        demo: false,
+        confirmed: true,
+      })
+      if (counts === null || snapshot !== data.value || modal.value !== 'backup') return
+      const { projects, devices, batches, bytes } = counts
+      if (
+        ![projects, devices, batches, bytes].every((n) => Number.isSafeInteger(n) && n >= 0) ||
+        !projects ||
+        !bytes
+      )
+        throw new Error('备份统计不完整，请重新校验。')
+      backupResult.value = { projects, devices, batches, bytes, saved }
+    })
   }
   async function loadHistory() {
     tasks.value = []
@@ -386,12 +426,16 @@ export function workspace() {
     edit,
     loginDevice,
     loginDone,
+    backupConsent,
+    backupResult,
+    manageBackup,
     incoming,
     monitor,
     monitorPaused,
     acceptance,
     adapters,
     diagnostics,
+    storage,
     selectAdapters,
     locked,
     canNavigate,

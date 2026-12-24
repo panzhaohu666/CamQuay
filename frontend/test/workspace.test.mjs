@@ -25,6 +25,57 @@ globalThis.window = {
 }
 const { workspace } = await import('../src/workspace.ts')
 const settle = () => new Promise((r) => setImmediate(r))
+test('只在正式库备份对话框内明确确认后发出请求，取消无副作用', async () => {
+  const ui = workspace()
+  const start = requests.length
+  ui.data.value = inventory({ demo: true })
+  ui.show('backup')
+  assert.equal(ui.modal.value, '')
+  await ui.manageBackup('backup')
+  ui.data.value = inventory()
+  ui.show('backup')
+  await ui.manageBackup('backup')
+  assert.equal(requests.length, start)
+  ui.backupConsent.value = true
+  replies.push({ ok: true, data: null })
+  await ui.manageBackup('backup')
+  assert.equal(ui.backupResult.value, undefined)
+  assert.deepEqual(requests.at(-1), {
+    action: 'backup',
+    payload: { project: 4, demo: false, confirmed: true },
+  })
+  const counts = { projects: 2, devices: 13, batches: 5, bytes: 40960 }
+  replies.push({ ok: true, data: counts })
+  const saving = ui.manageBackup('backup')
+  await ui.manageBackup('verifyBackup')
+  await saving
+  assert.equal(requests.length, start + 2)
+  assert.equal(ui.backupResult.value?.devices, 13)
+  assert.equal(ui.data.value.devices.length, 2)
+  ui.show('')
+  assert.equal(ui.backupConsent.value, false)
+  assert.equal(ui.backupResult.value, undefined)
+})
+
+test('校验备份不传路径，拒绝损坏统计和迟到的校验结果', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.show('backup')
+  replies.push({ ok: true, data: { projects: 1, devices: -1, batches: 3, bytes: 1 } })
+  await ui.manageBackup('verifyBackup')
+  assert.equal(ui.backupResult.value, undefined)
+  assert.ok(ui.error.value)
+  assert.deepEqual(requests.at(-1), {
+    action: 'verifyBackup',
+    payload: { project: 4, demo: false, confirmed: true },
+  })
+  replies.push({ ok: true, data: { projects: 2, devices: 5, batches: 3, bytes: 40960 } })
+  const result = ui.manageBackup('verifyBackup')
+  ui.data.value = inventory({ demo: true })
+  await result
+  assert.equal(ui.backupResult.value, undefined)
+})
+
 test('新项目读取检查记录失败时不能显示上一个项目的记录', async () => {
   const ui = workspace()
   replies.push({ ok: true, data: [{ id: 1, time: '昨日', results: [] }] })
@@ -1089,4 +1140,316 @@ test('运行自检暂停监测，离开后恢复原定时名单', async (t) => {
   await ui.monitor.refresh()
   assert.equal(requests.at(-1).action, 'refresh')
   assert.equal(ui.monitor.rounds, 2)
+})
+
+const storageDefaults = { days: 30, margin: 10, diskTB: 12 }
+const groupDefaults = { channels: 1, kbps: 4096, hours: 24 }
+const storageToken = 'b'.repeat(32)
+function storageReply(ui) {
+  const { project, demo } = ui.data.value
+  const { days, margin, diskTB, groups } = ui.storage.settings
+  const lines = groups.map((g) => {
+    const streams = g.count * g.channels
+    const dailyGB = (streams * g.kbps * g.hours * 3600) / 8e6
+    return { ...g, streams, dailyGB, rawTB: (dailyGB * days) / 1000 }
+  })
+  const sum = (key) => lines.reduce((n, line) => n + line[key], 0)
+  const rawTB = sum('rawTB')
+  const requiredTB = rawTB * (1 + margin / 100)
+  return {
+    project,
+    demo,
+    days,
+    margin,
+    diskTB,
+    token: storageToken,
+    groups: lines.reverse(),
+    count: sum('count'),
+    streams: sum('streams'),
+    dailyGB: sum('dailyGB'),
+    rawTB,
+    requiredTB,
+    disks: Math.ceil(requiredTB / diskTB),
+  }
+}
+function beginStorage(ui) {
+  const reply = { ok: true }
+  replies.push(reply)
+  ui.navigate('storage')
+  reply.data = storageReply(ui)
+}
+
+test('录像存储按勾选优先、否则全部筛选自动估算，支持空组和同名组，空范围不请求', async () => {
+  const ui = workspace()
+  const n = requests.length
+  ui.navigate('storage')
+  await ui.storage.load()
+  assert.equal(requests.length, n)
+  ui.navigate('inventory')
+  ui.data.value = inventory({ demo: true })
+  ui.data.value.devices[0].group = ''
+  ui.data.value.devices[1].group = '未分组'
+  ui.data.value.devices.push(
+    { ...ui.data.value.devices[0], id: 9 },
+    { ...ui.data.value.devices[0], id: 10, name: '无关', model: '其他' },
+  )
+  ui.query.value = 'CQ-300'
+  ui.ids.value = [8]
+  const s = ui.storage
+  beginStorage(ui)
+  assert.deepEqual(requests.at(-1), {
+    action: 'storage',
+    payload: {
+      project: 4,
+      demo: true,
+      ids: [8],
+      ...storageDefaults,
+      groups: [{ group: '未分组', count: 1, ...groupDefaults }],
+    },
+  })
+  assert.equal(ui.locked.value, true)
+  ui.navigate('history')
+  ui.show('help')
+  assert.equal(ui.page.value, 'storage')
+  assert.equal(ui.modal.value, '')
+  await settle()
+  assert.equal(s.report.count, 1)
+  assert.equal('token' in s.report, false)
+  ui.navigate('inventory')
+  ui.ids.value = []
+  ui.size.value = 1
+  beginStorage(ui)
+  assert.deepEqual(requests.at(-1).payload.ids, [7, 8, 9])
+  await settle()
+  assert.deepEqual(
+    s.report.groups.map((g) => [g.group, g.count]),
+    [
+      ['', 2],
+      ['未分组', 1],
+    ],
+  )
+  assert.equal(s.report.disks, 1)
+  assert.equal(s.report.streams, 3)
+})
+
+test('录像存储逐项校验整数范围，支持统一分组参数、恢复默认和极小容量', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.data.value.devices[1].group = '西区'
+  beginStorage(ui)
+  await settle()
+  const s = ui.storage
+  const options = s.settings
+  const n = requests.length
+  for (const [key, low, high] of [
+    ['days', 1, 365],
+    ['margin', 0, 50],
+    ['diskTB', 1, 100],
+    ['channels', 1, 64],
+    ['hours', 1, 24],
+    ['kbps', 64, 65536],
+  ]) {
+    const obj = key in storageDefaults ? options : options.groups[0]
+    for (const value of [low - 1, high + 1, low + 0.5, '', String(low), NaN]) {
+      obj[key] = value
+      assert.ok(s.invalid)
+      assert.equal(s.report, undefined)
+      await s.load()
+      await s.exportReport()
+    }
+    obj[key] = high
+    assert.equal(s.invalid, '')
+    obj[key] = low
+    assert.equal(s.invalid, '')
+  }
+  assert.equal(requests.length, n)
+  s.applyFirst()
+  assert.deepEqual(options.groups[1], { group: '西区', count: 1, channels: 1, hours: 1, kbps: 64 })
+  s.preset(42)
+  assert.equal(options.groups[1].kbps, 64)
+  for (const kbps of [2048, 4096, 8192]) {
+    s.preset(kbps)
+    assert.deepEqual(
+      options.groups.map((g) => [g.kbps, g.hours]),
+      [
+        [kbps, 1],
+        [kbps, 1],
+      ],
+    )
+  }
+  options.groups[0].kbps = 64
+  s.applyFirst()
+  replies.push({ ok: true, data: storageReply(ui) })
+  await s.load()
+  assert.equal(s.report.disks, 1)
+  assert.ok(s.report.rawTB > 0 && s.report.rawTB < 0.001)
+  s.reset()
+  assert.equal(s.report, undefined)
+  assert.deepEqual(options, {
+    ...storageDefaults,
+    groups: ['东区', '西区'].map((group) => ({ group, count: 1, ...groupDefaults })),
+  })
+})
+
+test('录像存储参数一经编辑立即作废，导出仅传当次凭据且可取消，导出数量不符须重新计算', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  beginStorage(ui)
+  await settle()
+  const s = ui.storage
+  const n = requests.length
+  s.settings.days = 45
+  s.settings.days = 30
+  await s.exportReport()
+  assert.equal(requests.length, n)
+  s.settings.groups[0].hours = 12
+  replies.push(
+    { ok: true, data: storageReply(ui) },
+    { ok: true, data: null },
+    { ok: true, data: 2 },
+    { ok: true, data: 1 },
+  )
+  const pending = s.load()
+  await Promise.all([s.load(), s.exportReport(), pending])
+  assert.equal(requests.length, n + 1)
+  assert.equal(requests.at(-1).payload.groups[0].hours, 12)
+  const saving = s.exportReport()
+  ui.navigate('inventory')
+  assert.equal(ui.page.value, 'storage')
+  await Promise.all([s.exportReport(), s.load(), saving])
+  assert.equal(requests.length, n + 2)
+  assert.deepEqual(requests.at(-1), {
+    action: 'storageExport',
+    payload: { project: 4, demo: false, token: storageToken },
+  })
+  assert.equal(s.exported, false)
+  assert.ok(s.report)
+  await s.exportReport()
+  assert.equal(s.exported, true)
+  await s.exportReport()
+  assert.equal(s.report, undefined)
+  assert.ok(s.error)
+  assert.equal(s.exported, false)
+})
+
+test('录像存储丢弃范围、分组、参数、项目、模式或页面变化后的迟到结果', async () => {
+  for (const change of [
+    (ui) => ui.data.value.project++,
+    (ui) => {
+      ui.data.value.demo = true
+    },
+    (ui) => {
+      ui.ids.value = [7]
+    },
+    (ui) => {
+      ui.data.value.devices[0].group = '北区'
+    },
+    (ui) => ui.storage.settings.days++,
+    (ui) => ui.storage.settings.groups[0].channels++,
+    (ui) => {
+      ui.page.value = 'inventory'
+    },
+  ]) {
+    const ui = workspace()
+    ui.data.value = inventory()
+    beginStorage(ui)
+    change(ui)
+    await settle()
+    assert.equal(ui.storage.report, undefined)
+    assert.equal(ui.locked.value, false)
+    const n = requests.length
+    await ui.storage.exportReport()
+    assert.equal(requests.length, n)
+  }
+})
+
+test('录像存储拒绝凭据、分组、范围、容量或盘数错误，失败不回显敏感内容', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.data.value.devices[1].group = '西区'
+  const s = ui.storage
+  replies.push({ ok: false, error: '敏感路径' })
+  ui.navigate('storage')
+  await settle()
+  assert.ok(s.error)
+  assert.doesNotMatch(s.error, /敏感路径/)
+  for (const change of [
+    (r) => r.project++,
+    (r) => {
+      r.demo = true
+    },
+    (r) => {
+      r.token = '错误'
+    },
+    (r) => r.days++,
+    (r) => r.diskTB++,
+    (r) => r.margin++,
+    (r) => r.groups.pop(),
+    (r) => {
+      r.groups[1].group = r.groups[0].group
+    },
+    (r) => r.groups[1].count++,
+    (r) => r.groups[0].hours--,
+    (r) => r.groups[1].streams++,
+    (r) => {
+      r.groups[1].dailyGB = null
+    },
+    (r) => r.count++,
+    (r) => r.streams++,
+    (r) => {
+      r.disks = 1.5
+    },
+    (r) => {
+      r.rawTB = -1
+    },
+    (r) => {
+      r.requiredTB = NaN
+    },
+    (r) => r.groups[0].dailyGB++,
+    (r) => r.groups[0].rawTB++,
+    (r) => r.requiredTB++,
+  ]) {
+    const data = storageReply(ui)
+    change(data)
+    replies.push({ ok: true, data })
+    await s.load()
+    assert.equal(s.report, undefined)
+    assert.ok(s.error)
+  }
+  replies.push({ ok: true, data: storageReply(ui) }, { ok: false, error: '敏感路径' })
+  await s.load()
+  await s.exportReport()
+  assert.equal(s.report, undefined)
+  assert.ok(s.error)
+  assert.doesNotMatch(s.error, /敏感路径/)
+})
+
+test('录像存储暂停监测，离开恢复固定名单并清掉参数和导出资格', async (t) => {
+  const ui = workspace()
+  t.after(() => ui.monitor.stop())
+  ui.data.value = inventory()
+  ui.ids.value = [7]
+  ui.monitor.preview()
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.confirm()
+  beginStorage(ui)
+  await settle()
+  await ui.monitor.refresh()
+  assert.equal(ui.monitorPaused.value, true)
+  assert.equal(requests.at(-1).action, 'storage')
+  ui.storage.settings.days = 55
+  ui.navigate('inventory')
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.refresh()
+  assert.equal(requests.at(-1).action, 'refresh')
+  assert.equal(ui.monitor.rounds, 2)
+  beginStorage(ui)
+  await settle()
+  assert.equal(ui.storage.settings.days, 30)
+  replies.push({ ok: true, data: 1 })
+  const result = ui.storage.exportReport()
+  ui.page.value = 'inventory'
+  await result
+  assert.equal(ui.storage.exported, false)
+  assert.equal(ui.storage.report, undefined)
 })

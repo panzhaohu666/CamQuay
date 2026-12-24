@@ -179,11 +179,13 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                     or "configInspect" or "configApply" or "networkInspect" or "networkApply"
                     or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter"
                     or "diagnostics" or "diagnosticsExport"
+                    or "storage" or "storageExport" or "backup" or "verifyBackup"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload &&
                 (action is not ("diagnostics" or "diagnosticsExport") || (obj.Count == 3 && payload.Count == 0)) &&
                 (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply"
-                    or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter")
+                    or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter"
+                    or "storage" or "storageExport" or "backup" or "verifyBackup")
                  || obj.Count == 3))
                 return new Request(id, action, payload);
         }
@@ -205,7 +207,9 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
         if (Action is "adapters" or "setAdapter") return PrepareAdapters(currentDemo);
-        if (Action is "acceptance" or "acceptanceExport") return PrepareAcceptance(chooseFile, currentDemo);
+        if (Action is "backup" or "verifyBackup") return PrepareBackup(chooseFile, currentDemo);
+        if (Action == "storage") return PrepareStorage(currentDemo);
+        if (Action is "acceptance" or "acceptanceExport" or "storageExport") return PrepareAcceptance(chooseFile, currentDemo);
         // 文件路径完全由系统对话框决定，不接收页面传入的路径。
         Payload.Remove("path");
         if (Action is "import" or "export" or "template")
@@ -255,10 +259,58 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
     }
 
+    private string? PrepareBackup(Func<string, string, string?> chooseFile, bool? currentDemo)
+    {
+        const string invalid = "请在正式项目中确认备份操作。";
+        if (currentDemo != false || Payload.Count != 3 || Field<bool>("demo", invalid) ||
+            Field<long>("project", invalid) < 1 || !Field<bool>("confirmed", invalid))
+            throw new InvalidDataException(invalid);
+        var path = chooseFile(Action, "sqlite3");
+        if (path == null) return null;
+        if (!Path.GetExtension(path).Equals(".sqlite3", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("请选择 .sqlite3 格式的独立备份文件。");
+        var payload = Payload.DeepClone().AsObject();
+        payload["path"] = path;
+        return JsonSerializer.Serialize(new { id = Id, action = Action, payload });
+    }
+
+    private string PrepareStorage(bool? currentDemo)
+    {
+        const string invalid = "请核对容量估算范围、分组和录像参数。";
+        static int Number(JsonNode? node, int min, int max) =>
+            node is JsonValue value && value.TryGetValue<int>(out var n) && n >= min && n <= max
+                ? n : throw new InvalidDataException(invalid);
+        if (Payload.Count != 7 || Field<bool>("demo", invalid) != currentDemo ||
+            Field<long>("project", invalid) < 1 || Payload["ids"] is not JsonArray { Count: > 0 } ids ||
+            Payload["groups"] is not JsonArray { Count: > 0 } groups || groups.Count > ids.Count)
+            throw new InvalidDataException(invalid);
+        Number(Payload["days"], 1, 365);
+        Number(Payload["margin"], 0, 50);
+        Number(Payload["diskTB"], 1, 100);
+        var selected = new HashSet<long>();
+        foreach (var item in ids)
+            if (item is not JsonValue number || !number.TryGetValue<long>(out var id) ||
+                id < 1 || !selected.Add(id)) throw new InvalidDataException(invalid);
+        int left = ids.Count;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var item in groups)
+        {
+            if (item is not JsonObject { Count: 5 } group || group["group"] is not JsonValue field ||
+                !field.TryGetValue<string>(out var name) || !names.Add(name))
+                throw new InvalidDataException(invalid);
+            left -= Number(group["count"], 1, left);
+            Number(group["hours"], 1, 24);
+            Number(group["channels"], 1, 64);
+            Number(group["kbps"], 64, 65536);
+        }
+        if (left != 0) throw new InvalidDataException(invalid);
+        return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
+    }
+
     private string? PrepareAcceptance(Func<string, string, string?> chooseFile, bool? currentDemo)
     {
-        const string invalid = "请重新核对验收项目、设备名单和基准。";
-        bool export = Action == "acceptanceExport";
+        const string invalid = "请重新核对报告项目、设备名单和参数。";
+        bool export = Action is "acceptanceExport" or "storageExport";
         if (Payload.Count != (export ? 3 : 4) || Field<bool>("demo", invalid) != currentDemo ||
             Field<long>("project", invalid) < 1)
             throw new InvalidDataException(invalid);
@@ -287,7 +339,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (path is null) return null;
         var extension = Path.GetExtension(path).ToLowerInvariant();
         if (export && extension != ".xlsx")
-            throw new InvalidDataException("验收报告仅支持 xlsx 格式。");
+            throw new InvalidDataException("报告仅支持 xlsx 格式。");
         if (extension is not (".xlsx" or ".csv"))
             throw new InvalidDataException("请选择 xlsx 或 csv 格式的验收基准。");
         var payload = Payload.DeepClone().AsObject();

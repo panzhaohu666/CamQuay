@@ -120,6 +120,11 @@ class Store:
     def close(self):
         self._db.close()
 
+    def backup(self, path):
+        from .backup import create_backup
+
+        return create_backup(self._db, path)
+
     def projects(self):
         return [dict(r) for r in self._db.execute("SELECT id, name FROM projects ORDER BY id")]
 

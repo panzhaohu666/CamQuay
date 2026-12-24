@@ -1,0 +1,322 @@
+/* Only colour the interface. The preview tiles keep their native canvas and overlay colours. */
+html.dark {
+  color-scheme: dark;
+  --bg: #101823;
+  --surface: #192536;
+  --raised: #223247;
+  --field: #121e2e;
+  --line: #34465b;
+  --blue: #91bcff;
+  --blue-soft: #1d385a;
+  --text: #edf3fc;
+  --muted: #c1d0e2;
+  --weak: #a7b9d0;
+  --green: #66e1bc;
+  --red: #ff9eaa;
+  --amber: #ffca7b;
+  color: var(--text);
+  background: var(--bg);
+}
+html.dark ::-webkit-scrollbar-thumb {
+  border-color: var(--surface);
+  background: #52647b;
+}
+html.dark aside {
+  background: #0b1627;
+  box-shadow: inset -1px 0 var(--line);
+}
+html.dark .side-label {
+  color: var(--weak);
+}
+html.dark :is(header, .panel, .stat, .veil > div) {
+  background: var(--surface);
+  box-shadow: 0 2px 5px #0002;
+}
+html.dark dialog {
+  background: var(--surface);
+  box-shadow:
+    0 18px 75px #0008,
+    0 0 0 1px var(--line);
+}
+html.dark dialog::backdrop,
+html.dark .veil {
+  background: #050c18a8;
+}
+html.dark :is(.dialog-header, .actions, th, .timeline, .diagnostics footer) {
+  background: var(--raised);
+}
+html.dark
+  :is(
+    .content > label,
+    .grid label,
+    form.row label,
+    .operations .icon,
+    .tools .plain,
+    header .plain,
+    th,
+    td,
+    footer
+  ) {
+  color: var(--muted);
+}
+html.dark :is(input, select, .search) {
+  background-color: var(--field);
+  border-color: #51657e;
+  color: var(--text);
+}
+html.dark :is(.search input, header select) {
+  background: transparent;
+  color: var(--text);
+}
+html.dark option {
+  background: var(--surface);
+  color: var(--text);
+}
+html.dark input::placeholder {
+  color: #91a5be;
+}
+html.dark :is(input, select, button):focus-visible,
+html.dark .search:focus-within {
+  outline-color: #74adff;
+}
+html.dark input:invalid {
+  border-color: var(--red);
+}
+html.dark
+  :where(.body, dialog)
+  button:not(
+    :where(
+      .primary,
+      .destructive,
+      .tile,
+      .tint,
+      .icon,
+      .plain,
+      .link,
+      .device,
+      .switch,
+      th button,
+      .tabs button,
+      .choice button,
+      .layout button
+    )
+  ) {
+  background: var(--raised);
+  border-color: #465b74;
+  color: var(--text);
+}
+html.dark .frame button.primary {
+  background: #245ed8;
+  border-color: #427ce9;
+  color: white;
+}
+html.dark .frame button.primary:hover:not(:disabled) {
+  background: #2c68e6;
+}
+html.dark .configuration .options button {
+  background: var(--raised);
+  color: var(--muted);
+}
+html.dark
+  :is(
+    .tint,
+    .timeline .current,
+    .note,
+    .art,
+    .camera,
+    .configuration .options button[aria-pressed='true']
+  ) {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: #41658e;
+}
+html.dark
+  :where(.body, dialog)
+  button:hover:not(:disabled, :where(.tile, .primary, .destructive, .link, .device, .stop)) {
+  background: #2a4464;
+  color: #d3e6ff;
+  border-color: #6d93c2;
+}
+html.dark :is(.link, .device):hover:not(:disabled) {
+  color: #c5deff;
+}
+html.dark :is(header .icon, .track, .monitor .transition .badge:first-child) {
+  background: var(--raised);
+  color: var(--muted);
+}
+html.dark :is(.bad, .danger:hover:not(:disabled), .network-page .message.warn, .warn) {
+  color: var(--red);
+}
+html.dark .warn {
+  background: #492635;
+}
+html.dark button:disabled {
+  opacity: 0.52;
+}
+html.dark .toast {
+  background: #294b70;
+  color: white;
+}
+
+/* Inventory, result tables and status colours */
+html.dark :is(th, td, .signals article, .diagnostics .check-row) {
+  border-color: var(--line);
+}
+html.dark tbody tr:hover {
+  background: #21334a;
+}
+html.dark tbody .picked {
+  background: var(--blue-soft);
+}
+html.dark
+  :is(
+    .stat b,
+    .device,
+    .monitor strong,
+    .monitor .totals b,
+    .adapters .filter strong,
+    .adapters .filter b
+  ) {
+  color: var(--text);
+}
+html.dark :is(.stat small, .monitor .totals span, .monitor .blank b) {
+  color: var(--muted);
+}
+html.dark .stat.chosen {
+  border-color: var(--blue);
+  box-shadow: inset 0 0 0 1px var(--blue);
+}
+html.dark .total {
+  --accent: var(--blue);
+  --light: var(--blue-soft);
+}
+html.dark .online {
+  --accent: var(--green);
+  --light: #143e39;
+}
+html.dark .offline {
+  --accent: var(--red);
+  --light: #4c2636;
+}
+html.dark .error {
+  --accent: var(--amber);
+  --light: #49341f;
+}
+html.dark .unknown {
+  --accent: var(--muted);
+  --light: #304157;
+}
+html.dark :is(.mode:not(.sim), .monitor .pulse.live, .network-page .message.success) {
+  color: var(--green);
+  background: #143e39;
+}
+html.dark .mode.sim {
+  color: var(--amber);
+  background: #49341f;
+}
+
+/* Offline reports, grouped settings and diagnostics */
+html.dark
+  :is(
+    .acceptance .tabs,
+    .acceptance .baseline,
+    .network-page .addresses,
+    .diagnostics .progress span
+  ) {
+  background: var(--surface);
+}
+html.dark :is(.acceptance .tabs b, .diagnostics .standalone code) {
+  background: var(--raised);
+  color: var(--text);
+}
+html.dark
+  :is(
+    .acceptance .tabs button,
+    .video-page .layout button,
+    .login-preview code,
+    .monitor .blank b,
+    .network-page .facts
+  ) {
+  color: var(--muted);
+}
+html.dark .acceptance .tabs button[aria-pressed='true'] {
+  color: var(--blue);
+}
+html.dark :is(.diagnostics .icon-tile, .diagnostics .standalone, .monitor .pulse) {
+  background: var(--blue-soft);
+  color: var(--blue);
+  border-color: var(--line);
+}
+html.dark :is(.diagnostics .detail, .diagnostics .standalone p, .observation p) {
+  color: var(--muted);
+}
+html.dark :is(.diagnostics .detail p, .storage .pending) {
+  color: var(--amber);
+}
+html.dark
+  :is(
+    .storage .saved,
+    .storage footer svg,
+    .adapters .note svg,
+    .acceptance footer strong,
+    .diagnostics .saved,
+    .diagnostics .heading-row svg,
+    .diagnostics footer svg,
+    .discover-page .included,
+    .video-page .success,
+    .configuration .success,
+    .configuration .instructions svg.success
+  ) {
+  color: var(--green);
+}
+html.dark :is(.storage .rawTB, .adapters .uniview) {
+  --tone: #bba5ff;
+}
+html.dark :is(.storage .requiredTB, .adapters .dahua) {
+  --tone: var(--green);
+}
+html.dark .storage .disks {
+  --tone: var(--amber);
+}
+html.dark .adapters .hikvision {
+  --tone: var(--blue);
+}
+html.dark .adapters .generic {
+  --tone: var(--weak);
+}
+html.dark .adapters .switch[aria-checked='true'] span {
+  background: #387bf3;
+}
+html.dark .adapters .switch[aria-checked='false'] span {
+  background: #52647b;
+}
+
+/* Discovery, monitoring, video controls and write confirmations */
+html.dark :is(.discover-page .choice, .video-page .layout) {
+  background: var(--field);
+}
+html.dark :is(.discover-page .choice, .video-page .layout) button[aria-pressed='true'] {
+  background: var(--blue-soft);
+  color: var(--blue);
+}
+html.dark
+  :is(
+    .video-page .playing,
+    .discover-page .settings-grid select,
+    .discover-page .consent label,
+    .configuration .instructions label,
+    .network-page .control label,
+    dialog .confirm
+  ) {
+  color: var(--text);
+}
+html.dark .frame button.stop {
+  color: var(--red);
+  border-color: #82455c;
+  background: #432735;
+}
+html.dark .frame button.stop:hover:not(:disabled) {
+  color: #ffe1e5;
+  border-color: #ad536d;
+  background: #633042;
+}

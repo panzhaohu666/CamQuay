@@ -11,8 +11,12 @@ import {
   Radio,
   Activity,
   Stethoscope,
+  Moon,
+  Sun,
+  DatabaseBackup,
   Video,
   Layers,
+  HardDrive,
   SlidersHorizontal,
   Folders,
   Cctv,
@@ -50,6 +54,7 @@ import NetworkPanel from './NetworkPanel.vue'
 import AcceptancePanel from './AcceptancePanel.vue'
 import AdaptersPanel from './AdaptersPanel.vue'
 import DiagnosticsPanel from './DiagnosticsPanel.vue'
+import StoragePanel from './StoragePanel.vue'
 import { appVersion } from './diagnostics'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
@@ -73,12 +78,16 @@ const {
   edit,
   loginDevice,
   loginDone,
+  backupConsent,
+  backupResult,
+  manageBackup,
   incoming,
   monitor,
   monitorPaused,
   acceptance,
   adapters,
   diagnostics,
+  storage,
   selectAdapters,
   locked,
   canNavigate,
@@ -125,6 +134,7 @@ const menu = [
   { key: 'config', name: '批量配置', icon: SlidersHorizontal },
   { key: 'plan', name: '网络配置', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
+  { key: 'storage', name: '录像存储', icon: HardDrive },
   { key: 'report', name: '智能交付', icon: ClipboardList },
 ] as const
 const headings: Record<Page, string> = {
@@ -136,6 +146,7 @@ const headings: Record<Page, string> = {
   config: '先预检当前配置，确认后逐台写入并回读验证。',
   plan: '按台账顺序规划连续地址，或为单台设备预检并修改静态 IPv4。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
+  storage: '按分组估算录像容量，比较留存天数、平均码率和单盘容量对盘数的影响。',
   report: '核对健康状况和台账差异，导出 Excel 验收报告。',
   diagnostics: '检查本机系统、运行库、界面资源和独立引擎，按提示排查启动问题。',
 }
@@ -150,6 +161,7 @@ const dialogName = computed(
   () =>
     ({
       edit: edit.value.id ? '设备详情' : '添加设备',
+      backup: '项目库备份与校验',
       login: loginDone.value ? '读取结果' : '登录读取设备信息',
       group: '批量分组',
       project: '新建项目',
@@ -167,6 +179,7 @@ const actionLabel = computed(
   () =>
     ({
       edit: '保存设备',
+      backup: '',
       login: data.value.demo ? '模拟读取' : loginDevice.value?.https ? '继续输入账号' : '编辑连接',
       group: '保存分组',
       project: '创建项目',
@@ -195,7 +208,27 @@ watch(modal, async (value) => {
   if (value && !dialog.value?.open) dialog.value?.showModal()
   if (!value) dialog.value?.close()
 })
-onMounted(() => mutate('state'))
+const dark = ref(false)
+function setTheme(enabled: boolean) {
+  dark.value = enabled
+  document.documentElement.classList.toggle('dark', enabled)
+}
+function toggleTheme() {
+  setTheme(!dark.value)
+  try {
+    localStorage.setItem('camquay-theme', dark.value ? 'dark' : 'light')
+  } catch {
+    error.value = '当前环境不允许保存主题，本次切换仍然有效。'
+  }
+}
+onMounted(() => {
+  try {
+    setTheme(localStorage.getItem('camquay-theme') === 'dark')
+  } catch {
+    setTheme(false)
+  }
+  void mutate('state')
+})
 </script>
 <template>
   <div class="frame" :data-ready="ready && (!data.demo || data.devices.length === 100)">
@@ -216,6 +249,7 @@ onMounted(() => mutate('state'))
         :data-nav-config="item.key === 'config' ? '' : undefined"
         :data-nav-plan="item.key === 'plan' ? '' : undefined"
         :data-nav-report="item.key === 'report' ? '' : undefined"
+        :data-nav-storage="item.key === 'storage' ? '' : undefined"
         :disabled="!canNavigate(item.key)"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
@@ -282,6 +316,16 @@ onMounted(() => mutate('state'))
         <button class="icon" :disabled="locked" title="新建项目" @click="show('project')">
           <Plus />
         </button>
+        <button
+          v-if="!data.demo"
+          class="plain"
+          data-backup
+          :disabled="locked || !ready"
+          @click="show('backup')"
+          title="备份或校验全部项目"
+        >
+          <DatabaseBackup />项目备份
+        </button>
         <div class="spacer"></div>
         <button
           v-if="(monitor.active || monitor.running) && page !== 'monitor'"
@@ -297,6 +341,17 @@ onMounted(() => mutate('state'))
                 ? '刷新中 ' + monitor.done + ' / ' + monitor.rows.length
                 : '监测中 · ' + monitor.rows.length + ' 台'
           }}
+        </button>
+        <button
+          type="button"
+          class="icon"
+          data-theme-toggle
+          :aria-pressed="dark"
+          :title="dark ? '切换到浅色' : '切换到深色'"
+          aria-label="深色模式"
+          @click="toggleTheme"
+        >
+          <Sun v-if="dark" /><Moon v-else />
         </button>
         <span class="mode" :class="{ sim: data.demo }"
           ><i />{{ data.demo ? '演示模式 · 数据不保存' : '本地项目' }}</span
@@ -576,6 +631,14 @@ onMounted(() => mutate('state'))
           :total="data.devices.length"
           @select="selectAdapters"
         />
+        <StoragePanel
+          v-else-if="page === 'storage'"
+          :ui="storage"
+          :locked="locked"
+          :selected="!!selected.length"
+          :size="reportRows.length"
+          @inventory="navigate('inventory')"
+        />
         <DiagnosticsPanel v-else-if="page === 'diagnostics'" :ui="diagnostics" :locked="locked" />
         <AcceptancePanel
           v-else
@@ -782,6 +845,10 @@ onMounted(() => mutate('state'))
               证书须预先覆盖两个地址。设备可能失联，验证成功后自动更新台账。
             </p>
             <p>
+              「录像存储」优先估算台账勾选的设备，未勾选时使用全部筛选结果。请按实际录像计划调整各组的通道、平均码率和时长。
+              预设仅供估算，未实测设备。容量按十进制计算，未计入 RAID、格式化等损耗。此页暂停定时监测，离开后恢复并清空估算参数。
+            </p>
+            <p>
               「智能交付」优先分析台账勾选的设备，未勾选时按筛选结果分析。此页暂停定时监测，离开后恢复。
               最近检查离线或异常会标为异常。未检查、检查超过 24
               小时、时间异常、信息不全或序列号重复均需复核。
@@ -799,9 +866,43 @@ onMounted(() => mutate('state'))
               在线表示最近一次成功获取型号。离线表示连接失败，异常包括权限不足、证书或格式错误。勾选范围会跨页保留，更改筛选条件会清空勾选。
             </p>
             <p>
-              正式台账及检查历史保存在当前用户的 %LOCALAPPDATA%\CamQuay 目录，关闭程序后可备份
-              data.sqlite3。单次导入限 1,000 行、8 MiB。
+              点击顶部「项目备份」可备份或只读校验全部正式项目。恢复前请退出程序，先保留
+              %LOCALAPPDATA%\CamQuay 下的原库和日志，按 README 中的步骤操作。
+              点击月亮或太阳图标可切换深浅主题。单次导入限 1,000 行、8 MiB。
             </p>
+          </template>
+          <template v-if="modal === 'backup'">
+            <p>
+              <b>备份当前用户的全部 {{ data.projects.length }} 个项目</b>，包含设备台账和留存的检查记录。
+              当前勾选和筛选不影响备份范围。
+            </p>
+            <p>
+              备份包含 IP、序列号等资产信息，文件未加密。请保存到受控目录，使用新的 .sqlite3 文件名。
+              备份时的源库和校验时所选的文件均不能超过 256 MiB。
+            </p>
+            <label class="toggle">
+              <input type="checkbox" v-model="backupConsent" :disabled="!!busy" />
+              我已确认备份范围和文件保存权限
+            </label>
+            <div class="row">
+              <button
+                type="button"
+                class="primary"
+                :disabled="!!busy || !backupConsent"
+                @click="manageBackup('backup')"
+              >
+                <DatabaseBackup />新建备份
+              </button>
+              <button type="button" :disabled="!!busy" @click="manageBackup('verifyBackup')">
+                <ShieldCheck />校验已有备份
+              </button>
+            </div>
+            <p class="note" v-if="backupResult" role="status">
+              <b>{{ backupResult.saved ? '备份已保存并通过校验' : '备份文件校验通过' }}</b><br />
+              {{ backupResult.projects }} 个项目 · {{ backupResult.devices }} 台设备 ·
+              {{ backupResult.batches }} 批检查记录 · {{ (backupResult.bytes / 1048576).toFixed(2) }} MiB
+            </p>
+            <p>校验仅检查文件结构与数据库完整性，不恢复或改写当前台账。恢复前请查看使用说明并保留原库。</p>
           </template>
           <template v-if="modal === 'export'">
             <p>
