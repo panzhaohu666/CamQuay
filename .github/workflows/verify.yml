@@ -1,0 +1,57 @@
+name: Windows verification
+
+'on':
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+          architecture: x64
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Install build dependencies
+        run: python -m pip install -r requirements-build.txt
+      - name: Test inventory, reports and protocol adapters
+        run: python -B -m unittest discover -s tests -v
+      - name: Test frontend and build application
+        run: .\build.ps1 -OutputDir .\dist\CamQuay
+      - name: Verify desktop bridge and packaged engine
+        run: dotnet run --project desktop\tests\BridgeTests.csproj -- .\dist\CamQuay
+      - name: Verify WebView2 with demo data
+        run: .\desktop\tests\Smoke.ps1 -AppDir .\dist\CamQuay -OutputDir .\build\smoke
+      - name: Save smoke diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: smoke
+          path: |
+            build/smoke/smoke.txt
+            build/smoke/CamQuay-preview.png
+          if-no-files-found: warn
+      - name: Archive verified Windows application
+        uses: actions/upload-artifact@v4
+        with:
+          name: CamQuay-win-x64
+          path: dist/CamQuay/
+          if-no-files-found: error

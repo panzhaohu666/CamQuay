@@ -1,0 +1,250 @@
+"""CamQuay desktop engine, JSON Lines over a private stdio pipe."""
+
+import argparse
+import ipaddress
+import json
+import sqlite3
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from pathlib import Path
+
+from core import onvif, reports
+from core.store import Store, normalize
+
+
+def example_devices():
+    areas = ["园区周界", "办公楼", "地下车库", "物流中心", "研发楼"]
+    locations = [
+        ["东门入口", "南门出口", "西侧围墙", "北门岗亭", "访客通道"],
+        ["一楼大堂", "前台接待区", "电梯厅", "走廊东侧", "消防通道"],
+        ["车库入口", "车库出口", "负一层坡道", "充电车位", "电梯前室"],
+        ["卸货平台", "一号库区", "货运通道", "分拣区", "装车月台"],
+        ["研发楼入口", "西侧楼梯", "会议区", "东侧连廊", "设备机房"],
+    ]
+    for i in range(100):
+        area = i % len(areas)
+        yield dict(
+            name=f"{locations[area][i // 5 % 5]} {i // 25 + 1:02}",
+            ip=f"192.0.2.{i + 11}",
+            group=areas[area],
+            model=["CQ-B420", "CQ-D520", "CQ-P810"][i % 3],
+            serial=f"DEMO-{i + 1:06}",
+            firmware=f"V2.{i % 4}.3",
+        )
+
+
+def sample_result(row):
+    k = row["id"]
+    status = (
+        "unknown"
+        if k % 20 == 0
+        else "error"
+        if k % 13 == 0
+        else "offline"
+        if k % 8 == 0
+        else "online"
+    )
+    note = {
+        "online": "读取成功",
+        "error": "服务要求授权",
+        "offline": "设备连接超时",
+        "unknown": "暂无结果",
+    }
+    return dict(id=k, status=status, detail="模拟 · " + note[status])
+
+
+def address_plan(devices, selected, start, prefix):
+    try:
+        first = ipaddress.IPv4Address(start)
+        prefix = int(prefix)
+        if not 8 <= prefix <= 30:
+            raise ValueError
+        subnet = ipaddress.IPv4Network((first, prefix), strict=False)
+    except (TypeError, ValueError):
+        raise ValueError("请输入有效的起始 IPv4 地址和 8–30 的前缀长度") from None
+    if first == subnet.network_address or int(first) + len(selected) - 1 >= int(
+        subnet.broadcast_address
+    ):
+        raise ValueError("地址包含网络地址、广播地址或超出子网")
+    occupied = {d["ip"]: d for d in devices}
+    preview = []
+    for i, row in enumerate(selected):
+        address = str(first + i)
+        normalize(dict(name=row["name"], ip=address))
+        owner = occupied.get(address)
+        conflict = owner["name"] if owner and owner["id"] != row["id"] else ""
+        preview.append(
+            dict(
+                id=row["id"],
+                name=row["name"],
+                ip=row["ip"],
+                next=address,
+                conflict=conflict,
+            )
+        )
+    return preview
+
+
+class Engine:
+    def __init__(self, path, demo=False):
+        self.path = Path(path)
+        self.db = None
+        self.local_project = 1
+        self._switch(demo)
+
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+
+    def _switch(self, demo):
+        if demo:
+            db = Store(":memory:")
+            key = db.create_project("云岭科技园")
+            db.save(key, list(example_devices()))
+            db.record(key, [sample_result(r) for r in db.devices(key) if r["id"] % 20])
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            db = Store(self.path)
+            key = self.local_project
+        self.close()
+        self.db, self.project, self.demo = db, key, demo
+
+    def snapshot(self):
+        return dict(
+            demo=self.demo,
+            project=self.project,
+            projects=self.db.projects(),
+            devices=self.db.devices(self.project),
+        )
+
+    def _selection(self, ids):
+        by_id = {row["id"]: row for row in self.db.devices(self.project)}
+        if (
+            not isinstance(ids, list)
+            or not ids
+            or any(type(k) is not int or k not in by_id for k in ids)
+            or len(ids) != len(set(ids))
+        ):
+            raise ValueError("请重新选择本项目中的设备")
+        return [by_id[k] for k in ids]
+
+    def _check(self, rows, notify):
+        if len(rows) > 100:
+            raise ValueError("每次最多检查 100 台，请分批选择")
+        results = []
+        if self.demo:
+            for row in rows:
+                time.sleep(0.024)
+                item = sample_result(row)
+                if item["status"] == "unknown":
+                    item.update(status="online", detail="模拟 · 读取成功")
+                results.append(item)
+                notify(dict(done=len(results), total=len(rows), name=row["name"]))
+        else:
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                pending = {pool.submit(onvif.read_device, r): r for r in rows}
+                for job in as_completed(pending):
+                    results.append(job.result())
+                    notify(
+                        dict(
+                            done=len(results),
+                            total=len(rows),
+                            name=pending[job]["name"],
+                        )
+                    )
+        self.db.record(self.project, results)
+
+    def handle(self, action, p, notify=lambda event: None):
+        db, project = self.db, self.project
+        if action == "state":
+            if "project" in p:
+                db.devices(p["project"])
+                self.project = p["project"]
+                if not self.demo:
+                    self.local_project = self.project
+        elif action == "demo":
+            if type(p.get("enabled")) is not bool:
+                raise ValueError("请选择运行模式")
+            if p["enabled"] != self.demo:
+                self._switch(p["enabled"])
+        elif action == "project":
+            self.project = db.create_project(p["name"])
+            if not self.demo:
+                self.local_project = self.project
+        elif action == "history":
+            return db.history(project)
+        elif action == "save":
+            if len(p["rows"]) > 1000:
+                raise ValueError("单次最多保存 1000 台")
+            db.save(project, p["rows"])
+        elif action == "import":
+            return reports.read_rows(p["path"])
+        elif action in ("export", "template"):
+            rows = self._selection(p.get("ids")) if action == "export" else []
+            name = next(r["name"] for r in db.projects() if r["id"] == project)
+            reports.write_rows(p["path"], rows, name, self.demo)
+            return len(rows)
+        elif action == "listen":
+            if self.demo:
+                return [dict(ip="192.0.2.150", https=False, port=80)]
+            if p.get("confirmed") is not True:
+                raise ValueError("请确认在可信网络接收设备公告")
+            return onvif.announcements()
+        elif action in ("remove", "group", "check", "plan"):
+            rows = self._selection(p.get("ids"))
+            if action == "remove":
+                db.remove(project, p["ids"])
+            elif action == "group":
+                db.save(project, [dict(id=r["id"], group=p["group"]) for r in rows])
+            elif action == "plan":
+                return address_plan(db.devices(project), rows, p["start"], p["prefix"])
+            else:
+                if p.get("confirmed") is not True:
+                    raise ValueError("请先确认检查名单")
+                self._check(rows, notify)
+        else:
+            raise ValueError("不支持此操作")
+        return self.snapshot()
+
+
+def serve(app, source, output):
+    def send(**response):
+        print(
+            json.dumps(dict(id=key, **response), ensure_ascii=False),
+            file=output,
+            flush=True,
+        )
+
+    for line in source:
+        key = None
+        try:
+            msg = json.loads(line)
+            key = msg["id"]
+            data = app.handle(
+                msg["action"], msg["payload"], lambda event: send(progress=event)
+            )
+            send(ok=True, data=data)
+        except ValueError as exc:
+            send(ok=False, error=str(exc))
+        except (KeyError, TypeError, AttributeError):
+            send(ok=False, error="请求数据格式错误")
+        except (OSError, sqlite3.Error) as exc:
+            send(
+                ok=False,
+                error=f"系统操作失败，请检查文件、网络或目录权限（{type(exc).__name__}）",
+            )
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--db", required=True)
+    parser.add_argument("--demo", action="store_true")
+    args = parser.parse_args()
+    sys.stdin.reconfigure(encoding="utf-8-sig")
+    sys.stdout.reconfigure(encoding="utf-8")
+    instance = Engine(args.db, args.demo)
+    try:
+        serve(instance, sys.stdin, sys.stdout)
+    finally:
+        instance.close()
