@@ -268,6 +268,15 @@ internal sealed class MainWindow : Form
         await Click("button[data-start-monitor]", "预览监测名单");
         await Click("dialog[open] button[data-confirm-monitor]", "启动模拟监测");
         await WaitFor("!!document.querySelector('[data-monitor-results]')", "首轮监测结果");
+        var sidebarFits = await view.CoreWebView2.ExecuteScriptAsync("""
+            (() => {
+                const aside = document.querySelector('aside');
+                const subtitle = aside.querySelector('.brand small');
+                return aside.scrollWidth <= aside.clientWidth &&
+                       subtitle.offsetHeight <= 2 * parseFloat(getComputedStyle(subtitle).fontSize);
+            })()
+            """);
+        if (sidebarFits != "true") throw new InvalidOperationException("监测工作台侧栏内容超出可用宽度。");
         await Capture("CamQuay-preview.png");
         await Click("button[data-stop-monitor]", "停止监测");
         await Click("button[data-nav-inventory]", "查看监测后的台账");

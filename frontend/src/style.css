@@ -901,8 +901,12 @@ code {
 }
 @media (max-width: 1190px) {
   aside {
-    flex-basis: 174px;
-    padding-inline: 11px;
+    flex-basis: 178px;
+    padding-inline: 10px;
+  }
+  aside button {
+    gap: 8px;
+    padding-inline: 8px;
   }
   .brand {
     font-size: 19px;
@@ -964,15 +968,9 @@ code {
   }
 }
 @media (max-width: 1010px) {
-  aside {
-    flex-basis: 152px;
-  }
   .side-info,
   .checked {
     display: none;
-  }
-  .brand {
-    font-size: 16px;
   }
   .name {
     width: 24%;
