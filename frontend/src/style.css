@@ -176,6 +176,7 @@ small {
   min-height: 500px;
 }
 aside {
+  overflow-y: auto;
   background: #101f37;
   flex: 0 0 203px;
   display: flex;
@@ -238,6 +239,24 @@ aside .active:hover:not(:disabled) {
 aside button small {
   font: 12px Consolas;
   color: #98afcc;
+}
+.live-count {
+  border-radius: 12px;
+  padding: 2px 6px;
+  font-size: 11px;
+  color: #bcf7e8;
+  background: #15465a;
+}
+aside .active .live-count {
+  color: white;
+  background: #1c49b6;
+}
+.monitor-link {
+  font-size: 13px;
+  margin-right: 12px;
+}
+main[inert] {
+  opacity: 0.72;
 }
 .side-info {
   border: 1px solid #2c435f;
@@ -799,7 +818,8 @@ label input {
   min-width: 0;
   color: #16253a;
 }
-.grid .toggle {
+.grid .toggle,
+.content > .toggle {
   display: flex;
   align-items: center;
   margin-top: 24px;
@@ -990,6 +1010,9 @@ code {
   }
   .side-label {
     margin-top: 14px;
+  }
+  aside button {
+    height: 38px;
   }
   .stats .stat {
     height: 72px;

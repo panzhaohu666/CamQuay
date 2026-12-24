@@ -7,6 +7,8 @@ const replies = []
 const requests = []
 let receive
 globalThis.window = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms).unref(),
+  clearTimeout,
   chrome: {
     webview: {
       addEventListener(_, listener) {
@@ -90,7 +92,11 @@ test('登录读取只传递核对过的单台地址，刷新结果时保留其�
   ui.previewLogin(ui.data.value.devices[0])
   assert.equal(ui.modal.value, 'login')
   const next = inventory()
-  Object.assign(next.devices[0], { status: 'online', model: 'CQ-500', checked: '2026-12-24 12:00:00' })
+  Object.assign(next.devices[0], {
+    status: 'online',
+    model: 'CQ-500',
+    checked: '2026-12-24 12:00:00',
+  })
   replies.push({ ok: true, data: next })
   await ui.accept()
   assert.deepEqual(requests.at(-1), {
@@ -173,4 +179,78 @@ test('状态变化后仍显示读取结果，空白尾页退回有效页', async
   assert.equal(ui.loginDevice.value.detail, '设备超时')
   assert.equal(ui.index.value, 1)
   assert.deepEqual(ui.ids.value, [7])
+})
+
+test('整组操作按项目全组确认，不受台账搜索和勾选的影响', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.query.value = '门厅'
+  await nextTick()
+  ui.ids.value = [8]
+  ui.show('regroup')
+  ui.field.value = '南区'
+  const next = inventory()
+  for (const row of next.devices) row.group = '南区'
+  replies.push({ ok: true, data: next })
+  await ui.accept()
+  assert.deepEqual(requests.at(-1), {
+    action: 'regroup',
+    payload: {
+      project: 4,
+      demo: false,
+      confirmed: true,
+      source: '东区',
+      destination: '南区',
+      count: 2,
+    },
+  })
+  assert.deepEqual(ui.groups.value, ['南区'])
+})
+
+test('从发现结果添加后保留候选列表页面，避免重复发现', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.navigate('discover')
+  ui.editor({ ip: '192.0.2.9', port: 443, https: true })
+  ui.edit.value.name = '新设备'
+  const next = inventory()
+  next.devices.push({ ...next.devices[0], ...ui.edit.value, id: 9 })
+  replies.push({ ok: true, data: next })
+  await ui.accept()
+  assert.equal(ui.page.value, 'discover')
+  assert.equal(ui.modal.value, '')
+  assert.equal(ui.data.value.devices.at(-1).ip, '192.0.2.9')
+})
+
+test('后台刷新保留筛选和固定名单，移除不再匹配的勾选，确认框与发现期间暂停', async (t) => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.status.value = 'unknown'
+  ui.size.value = 1
+  await nextTick()
+  ui.index.value = 2
+  ui.ids.value = [7, 8]
+  ui.navigate('monitor')
+  assert.ok(ui.monitor)
+  t.after(() => ui.monitor.reset())
+  ui.monitor.preview()
+  const next = inventory()
+  next.devices[1].status = 'offline'
+  replies.push({ ok: true, data: next })
+  const pending = ui.monitor.confirm()
+  assert.equal(ui.locked.value, true)
+  await pending
+  assert.equal(ui.locked.value, false)
+  assert.equal(ui.index.value, 1)
+  assert.deepEqual(ui.ids.value, [7])
+  assert.equal(ui.status.value, 'unknown')
+  assert.equal(ui.monitor.rows.length, 2)
+  const n = requests.length
+  ui.show('export')
+  await ui.monitor.refresh()
+  ui.show('')
+  ui.discovering.value = true
+  await ui.monitor.refresh()
+  assert.equal(requests.length, n)
+  assert.equal(ui.monitor.active, true)
 })

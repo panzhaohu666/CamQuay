@@ -9,6 +9,7 @@ import secrets
 import socket
 import ssl
 import time
+import uuid
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
 from xml.etree.ElementTree import ParseError
@@ -177,34 +178,144 @@ def read_device(row, *, username=None, password=None):
         conn.close()
 
 
-def parse_hello(data, sender):
-    """Treat announcements as untrusted hints and accept only the sender's own IP."""
-    try:
-        if not ipaddress.IPv4Address(sender).is_private:
-            return None
-        root = xml.fromstring(data, forbid_dtd=True)
-        for ns in (
-            "http://schemas.xmlsoap.org/ws/2005/04/discovery",
-            "http://docs.oasis-open.org/ws-dd/ns/discovery/2009/01",
-        ):
-            node = root.find(f"./{{*}}Body/{{{ns}}}Hello")
-            if node is None:
+DISCOVERY_NS = "http://schemas.xmlsoap.org/ws/2005/04/discovery"
+ADDRESS_NS = "http://schemas.xmlsoap.org/ws/2004/08/addressing"
+MULTICAST = ("239.255.255.250", 3702)
+
+
+def _device_address(node, ns, sender):
+    # Announcements are hints. Never follow a hostname, credentials, or a different IP.
+    for addr in node.findtext(f"{{{ns}}}XAddrs", "").split():
+        try:
+            url = urlsplit(addr)
+            if (
+                url.scheme not in ("http", "https")
+                or url.hostname != sender
+                or url.path.rstrip("/") != "/onvif/device_service"
+                or url.username is not None
+                or url.query
+                or url.fragment
+                or url.port == 0
+            ):
                 continue
-            for addr in node.findtext(f"{{{ns}}}XAddrs", "").split():
-                url = urlsplit(addr)
-                if (
-                    url.scheme in ("http", "https")
-                    and url.hostname == sender
-                    and url.path.rstrip("/") == "/onvif/device_service"
-                    and url.username is None
-                ):
-                    tls = url.scheme == "https"
-                    return dict(
-                        ip=sender, https=tls, port=url.port or (443 if tls else 80)
-                    )
+            tls = url.scheme == "https"
+            return dict(ip=sender, https=tls, port=url.port or (443 if tls else 80))
+        except ValueError:
+            continue
+    return None
+
+
+def _announcement(data, sender, token):
+    try:
+        root = xml.fromstring(data, forbid_dtd=True)
+        if token:
+            if (
+                root.tag != f"{{{SOAP}}}Envelope"
+                or root.findtext(
+                    f"{{{SOAP}}}Header/{{{ADDRESS_NS}}}RelatesTo", ""
+                ).strip()
+                != token
+            ):
+                return None
+            ns = DISCOVERY_NS
+            for node in root.iterfind(
+                f"{{{SOAP}}}Body/{{{ns}}}ProbeMatches/{{{ns}}}ProbeMatch"
+            ):
+                hint = _device_address(node, ns, sender)
+                if hint:
+                    return hint
+        else:
+            for ns in (
+                DISCOVERY_NS,
+                "http://docs.oasis-open.org/ws-dd/ns/discovery/2009/01",
+            ):
+                node = root.find(f"./{{*}}Body/{{{ns}}}Hello")
+                if node is not None:
+                    return _device_address(node, ns, sender)
     except (ValueError, ParseError, DefusedXmlException, LookupError):
         return None
     return None
+
+
+def parse_hello(data, sender):
+    """Legacy default-interface listener only accepts private senders."""
+    try:
+        if not ipaddress.IPv4Address(sender).is_private:
+            return None
+    except ValueError:
+        return None
+    return _announcement(data, sender, None)
+
+
+def _probe(token):
+    """One ONVIF video-transmitter WS-Discovery request on the selected link."""
+    return f"""<s:Envelope xmlns:s="{SOAP}" xmlns:a="{ADDRESS_NS}" xmlns:d="{DISCOVERY_NS}"
+ xmlns:dn="http://www.onvif.org/ver10/network/wsdl">
+<s:Header><a:MessageID>{token}</a:MessageID>
+<a:To>urn:schemas-xmlsoap-org:ws:2005:04:discovery</a:To>
+<a:Action>{DISCOVERY_NS}/Probe</a:Action></s:Header>
+<s:Body><d:Probe><d:Types>dn:NetworkVideoTransmitter</d:Types></d:Probe></s:Body>
+</s:Envelope>""".encode("utf-8")
+
+
+def _valid_host(address, network):
+    return (
+        address in network
+        and address.packed[0] not in (0, 127)
+        and not address.is_multicast
+        and not address.is_reserved
+        and address not in (network.network_address, network.broadcast_address)
+    )
+
+
+def discover(ip, prefix, mode):
+    if (
+        mode not in ("probe", "hello")
+        or type(prefix) is not int
+        or not 1 <= prefix <= 30
+        or not isinstance(ip, str)
+    ):
+        raise ValueError("请选择有效的网卡和发现方式")
+    adapter = ipaddress.IPv4Address(ip)
+    network = ipaddress.IPv4Network((adapter, prefix), strict=False)
+    if not _valid_host(adapter, network):
+        raise ValueError("请重新选择有效网卡")
+    found = {}
+    token = None
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            interface = socket.inet_aton(ip)
+            if mode == "probe":
+                sock.bind((ip, 0))
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, interface)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 1)
+                token = "urn:uuid:" + str(uuid.uuid4())
+                sock.sendto(_probe(token), MULTICAST)
+            else:
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                sock.bind(("", MULTICAST[1]))
+                group = socket.inet_aton(MULTICAST[0]) + interface
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, group)
+            deadline = time.monotonic() + (4 if token else 8)
+            while len(found) < 100:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                sock.settimeout(remaining)
+                try:
+                    data, (sender, _) = sock.recvfrom(65535)
+                except TimeoutError:
+                    break
+                if sender == ip or not _valid_host(
+                    ipaddress.IPv4Address(sender), network
+                ):
+                    continue
+                hint = _announcement(data, sender, token)
+                if hint and (sender not in found or hint["https"]):
+                    found[sender] = hint
+    except OSError as exc:
+        raise ValueError("网卡或组播服务不可用，请刷新网卡并核对网络权限") from exc
+    return sorted(found.values(), key=lambda d: ipaddress.IPv4Address(d["ip"]))
 
 
 def announcements(seconds=8):

@@ -28,7 +28,8 @@ internal sealed class MainWindow : Form
 {
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
     private readonly SemaphoreSlim input = new(1);
-    private readonly bool demo;
+    private bool demo;
+    private long? modeRequest;
     private readonly bool smoke;
     private Process? engine;
     private bool stopping;
@@ -125,6 +126,18 @@ internal sealed class MainWindow : Form
             while (await process.StandardOutput.ReadLineAsync() is { } line)
             {
                 if (stopping) return;
+                // 只以引擎确认的模式选择真实或虚拟网卡。
+                if (modeRequest.HasValue)
+                {
+                    using var response = JsonDocument.Parse(line);
+                    var reply = response.RootElement;
+                    if (reply.GetProperty("id").GetInt64() == modeRequest &&
+                        reply.TryGetProperty("ok", out var ok))
+                    {
+                        if (ok.GetBoolean()) demo = reply.GetProperty("data").GetProperty("demo").GetBoolean();
+                        modeRequest = null;
+                    }
+                }
                 view.CoreWebView2.PostWebMessageAsJson(line);
             }
             Failure("设备引擎已退出，请重新启动 CamQuay。");
@@ -142,12 +155,22 @@ internal sealed class MainWindow : Form
         try
         {
             request = Request.Parse(message);
-            var line = request.Prepare(ChooseFile, PromptLogin);
+            if (smoke && request.Action == "demo")
+                throw new InvalidDataException("自动验证仅限演示模式。");
+            if (modeRequest.HasValue)
+                throw new InvalidDataException("正在切换运行模式，请稍后重试。");
+            if (request.Action == "interfaces")
+            {
+                Reply(new { id = request.Id, ok = true, data = request.Interfaces(demo) });
+                return;
+            }
+            var line = request.Prepare(ChooseFile, PromptLogin, demo);
             if (line is null)
             {
                 Reply(new { id = request.Id, ok = true, data = (object?)null });
                 return;
             }
+            if (request.Action == "demo") modeRequest = request.Id;
             await input.WaitAsync();
             try
             {
@@ -219,17 +242,47 @@ internal sealed class MainWindow : Form
             await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, png);
         }
 
+        async Task Click(string selector, string description)
+        {
+            var target = $"document.querySelector('{selector}:not(:disabled)')";
+            await WaitFor($"!!{target}", description);
+            await view.CoreWebView2.ExecuteScriptAsync($"{target}.click()");
+        }
+
         await WaitFor("""!!document.querySelector('[data-ready="true"] button[data-login]')""", "演示台账");
         await Capture("CamQuay-inventory.png");
-        await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('button[data-login]').click()");
-        await WaitFor("!!document.querySelector('dialog[open] [data-login-dialog]')", "演示登录预览");
-        await Capture("CamQuay-preview.png");
-        // 只点击明确标记为模拟操作的按钮，不调用原生账号窗口。
-        await view.CoreWebView2.ExecuteScriptAsync(
-            "document.querySelector('dialog[open] button[data-login-confirm][data-simulate]')?.click()");
+        await Click("button[data-login]", "演示登录预览");
+        await Click("dialog[open] button[data-login-confirm][data-simulate]", "模拟读取");
         await WaitFor("""!!document.querySelector('dialog[open] [data-login-result][data-status="online"]')""",
             "演示登录读取成功");
-        File.WriteAllText("smoke.txt", "OK: demo inventory, login preview and simulated read");
+        await Click("button[data-finish-login]", "关闭登录结果");
+        await Click("button[data-nav-discover]", "设备发现");
+        await WaitFor("document.querySelector('select[data-adapter]')?.value === '192.0.2.1'", "模拟网卡");
+        await Click("input[data-confirm-discovery]", "确认演示发现");
+        await Click("button[data-discover]", "开始演示发现");
+        await WaitFor("!!document.querySelector('tr[data-discovery-result]')", "模拟设备列表");
+        await Capture("CamQuay-discovery.png");
+        await Click("button[data-nav-inventory]", "返回台账");
+        await Click("input[data-page-select]", "勾选本页设备");
+        await Click("button[data-nav-monitor]", "打开监测工作台");
+        await Click("button[data-start-monitor]", "预览监测名单");
+        await Click("dialog[open] button[data-confirm-monitor]", "启动模拟监测");
+        await WaitFor("!!document.querySelector('[data-monitor-results]')", "首轮监测结果");
+        await Capture("CamQuay-preview.png");
+        await Click("button[data-stop-monitor]", "停止监测");
+        await Click("button[data-nav-inventory]", "查看监测后的台账");
+        await Click("button[data-manage-groups]", "管理分组");
+        await WaitFor("!!document.querySelector('dialog[open] input[data-group-destination]')", "目标分组");
+        await view.CoreWebView2.ExecuteScriptAsync("""
+            (() => {
+                const input = document.querySelector('input[data-group-destination]');
+                input.value = '验证新分组';
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            })()
+            """);
+        await Click("dialog[open] .actions button.primary", "确认整组改名");
+        await WaitFor("""!!document.querySelector('td[title="验证新分组"]')""", "检查更新后的分组");
+        File.WriteAllText("smoke.txt", "OK: demo inventory, simulated login, discovery, monitoring and regrouping");
         ExitCode = 0;
         Close();
     }

@@ -99,6 +99,63 @@ foreach (var (field, value) in new (string, JsonNode?)[]
     catch (InvalidDataException) { continue; }
     throw new Exception($"错误地接受了授权字段 {field}");
 }
+foreach (var operation in new[] { "refresh", "regroup" })
+{
+    var request = Request.Parse($$$"""{"id":34,"action":"{{{operation}}}","payload":{"project":2}}""");
+    var sent = JsonNode.Parse(request.Prepare((_, _) => throw new Exception("普通操作不应弹框"))!)!;
+    Check(sent["action"]!.GetValue<string>() == operation && sent["payload"]!["project"]!.GetValue<int>() == 2,
+        "后台操作或项目丢失");
+}
+string Discovery(string mode) => System.Text.Json.JsonSerializer.Serialize(new
+{
+    id = 36, action = "discover",
+    payload = new { project = 2, demo = true, ip = "198.51.100.1", prefix = 24, mode, confirmed = true }
+});
+
+foreach (var mode in new[] { "hello", "probe" })
+{
+    var request = Request.Parse(Discovery(mode));
+    var line = request.Prepare((_, _) => throw new Exception("发现设备不应弹框"), currentDemo: true);
+    var sent = JsonNode.Parse(line!)!["payload"]!;
+    Check(sent["prefix"]!.GetValue<int>() == 24 && sent["ip"]!.GetValue<string>() == "198.51.100.1" &&
+          sent["mode"]!.GetValue<string>() == mode, "转发的网卡范围或发现方式有误");
+}
+foreach (var (field, value) in new (string, JsonNode?)[]
+{
+    ("demo", false), ("demo", 1), ("project", -1), ("confirmed", false), ("confirmed", 1),
+    ("ip", "192.0.2.99"), ("prefix", 3), ("mode", "unknown"), ("ip", null), ("project", "2")
+})
+{
+    var bad = JsonNode.Parse(Discovery("probe"))!;
+    bad["payload"]![field] = value;
+    try { Request.Parse(bad.ToJsonString()).Prepare((_, _) => null, currentDemo: true); }
+    catch (InvalidDataException) { continue; }
+    throw new Exception($"错误地接受了发现参数 {field}");
+}
+bool legacyRejected = false;
+try { Request.Parse("""{"id":35,"action":"listen","payload":{"confirmed":true}}"""); }
+catch (InvalidDataException) { legacyRejected = true; }
+Check(legacyRejected, "已停用的默认网卡入口仍然可用");
+var interfaces = Request.Parse("""{"id":35,"action":"interfaces","payload":{"demo":true}}""");
+var list = System.Text.Json.JsonSerializer.SerializeToNode(interfaces.Interfaces(true))!.AsArray();
+Check(list.Count == 2 && list[0]!["ip"]!.GetValue<string>() == "192.0.2.1" &&
+      list[1]!["ip"]!.GetValue<string>() == "198.51.100.1" &&
+      list.All(a => a!["prefix"]!.GetValue<int>() == 24 && a["name"]!.GetValue<string>().Length > 0),
+    "演示网卡数据不正确");
+foreach (var payload in new[] { "{}", """{"demo":false}""", """{"demo":true,"ip":"192.0.2.1"}""" })
+{
+    try { Request.Parse($$$"""{"id":35,"action":"interfaces","payload":{{{payload}}}}""").Interfaces(true); }
+    catch (InvalidDataException) { continue; }
+    throw new Exception("错误地接受了无效或跨模式网卡请求");
+}
+var eligible = Adapter.Eligible([
+    new("B", "192.0.2.2", 28), new("A", "192.0.2.1", 24), new("C", "192.0.2.1", 24),
+    new("D", "127.0.0.1", 8), new("E", "0.0.0.0", 8), new("F", "224.0.0.1", 24),
+    new("G", "192.0.2.4", 31), new("H", "192.0.2.5", 0), new("I", "::1", 24),
+    new("J", "192.0.2.255", 24), new("K", "192.0.2.16", 28)
+]);
+Check(eligible.Length == 2 && eligible[0].Ip == "192.0.2.1" && eligible[1].Ip == "192.0.2.2",
+    "应排除无效地址、按名称排序并去重");
 Console.WriteLine("Bridge checks passed.");
 
 if (args.Length == 1)

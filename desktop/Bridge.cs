@@ -1,9 +1,11 @@
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace CamQuay;
 
@@ -40,6 +42,55 @@ internal static class Engine
     }
 }
 
+internal sealed record Adapter(
+    [property: JsonPropertyName("name")] string Name,
+    [property: JsonPropertyName("ip")] string Ip,
+    [property: JsonPropertyName("prefix")] int Prefix)
+{
+    private bool Usable()
+    {
+        if (Prefix is < 1 or > 30 || !IPAddress.TryParse(Ip, out var address) ||
+            address.AddressFamily != AddressFamily.InterNetwork || address.ToString() != Ip)
+            return false;
+        var bytes = address.GetAddressBytes();
+        if (bytes[0] is 0 or 127 or >= 224) return false;
+        var hostMask = uint.MaxValue >> Prefix;
+        var host = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes) & hostMask;
+        return host != 0 && host != hostMask;
+    }
+
+    internal static Adapter[] Eligible(IEnumerable<Adapter> candidates) =>
+        candidates.Where(n => n.Usable())
+            .OrderBy(n => n.Name, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(n => n.Ip, StringComparer.Ordinal)
+            .DistinctBy(n => n.Ip).ToArray();
+
+    internal static Adapter[] List(bool demo)
+    {
+        if (demo) return [
+            new("园区有线（演示）", "192.0.2.1", 24),
+            new("运维无线（演示）", "198.51.100.1", 24)
+        ];
+        try
+        {
+            return Eligible(
+                from nic in NetworkInterface.GetAllNetworkInterfaces()
+                where nic.OperationalStatus == OperationalStatus.Up && nic.SupportsMulticast &&
+                      nic.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
+                      nic.Supports(NetworkInterfaceComponent.IPv4)
+                from binding in nic.GetIPProperties().UnicastAddresses
+                where binding.Address.AddressFamily == AddressFamily.InterNetwork &&
+                      (!OperatingSystem.IsWindows() ||
+                       binding.DuplicateAddressDetectionState == DuplicateAddressDetectionState.Preferred)
+                select new Adapter(nic.Name, binding.Address.ToString(), binding.PrefixLength));
+        }
+        catch (NetworkInformationException ex)
+        {
+            throw new InvalidDataException("无法读取本机网卡，请检查网络连接并重新加载。", ex);
+        }
+    }
+}
+
 internal sealed record Request(long Id, string Action, JsonObject Payload)
 {
     internal const string Host = "camquay.local";
@@ -58,7 +109,8 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 obj["id"] is JsonValue number && number.TryGetValue<long>(out var id) &&
                 obj["action"] is JsonValue verb && verb.TryGetValue<string>(out var action) &&
                 action is "state" or "project" or "save" or "remove" or "group" or "plan" or "check"
-                    or "export" or "import" or "template" or "listen" or "history" or "demo" or "login" &&
+                    or "regroup" or "refresh" or "interfaces" or "discover"
+                    or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload && (action != "login" || obj.Count == 3))
                 return new Request(id, action, payload);
         }
@@ -70,8 +122,11 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
     }
 
     internal string? Prepare(Func<string, string, string?> chooseFile,
-        Func<string, int, (string Username, string Password)?>? requestLogin = null)
+        Func<string, int, (string Username, string Password)?>? requestLogin = null,
+        bool? currentDemo = null)
     {
+        if (Action == "discover") return PrepareDiscovery(currentDemo);
+        if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
         // 文件路径完全由系统对话框决定，不接收页面传入的路径。
         Payload.Remove("path");
@@ -89,6 +144,33 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
     }
 
+    private T Field<T>(string key, string error) =>
+        Payload[key] is JsonValue node && node.TryGetValue<T>(out var value) && value is not null
+            ? value : throw new InvalidDataException(error);
+
+    internal Adapter[] Interfaces(bool? currentDemo)
+    {
+        const string invalid = "运行模式已变更，请重新加载网卡。";
+        if (Action != "interfaces" || Payload.Count != 1 || Field<bool>("demo", invalid) != currentDemo)
+            throw new InvalidDataException(invalid);
+        return Adapter.List(currentDemo.Value);
+    }
+
+    private string PrepareDiscovery(bool? currentDemo)
+    {
+        const string invalid = "请重新核对当前项目、网卡及发现方式，并确认已获授权。";
+        if (Payload.Count != 6 || Field<bool>("demo", invalid) != currentDemo ||
+            !Field<bool>("confirmed", invalid) || Field<long>("project", invalid) < 1 ||
+            Field<string>("mode", invalid) is not ("hello" or "probe"))
+            throw new InvalidDataException(invalid);
+        var ip = Field<string>("ip", invalid);
+        var adapter = Adapter.List(currentDemo.Value).SingleOrDefault(n => n.Ip == ip)
+            ?? throw new InvalidDataException("所选网卡已不可用，请重新加载并选择网卡。");
+        if (Field<int>("prefix", invalid) != adapter.Prefix)
+            throw new InvalidDataException("网卡的网络范围已改变，请重新加载并选择网卡。");
+        return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
+    }
+
     internal static bool ValidInput(string username, string password) =>
         !string.IsNullOrWhiteSpace(username) && username.EnumerateRunes().Count() <= 128 &&
         !string.IsNullOrEmpty(password) && password.EnumerateRunes().Count() <= 256 &&
@@ -97,16 +179,12 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
     private string? PrepareLogin(Func<string, int, (string Username, string Password)?>? requestLogin)
     {
         const string invalid = "请重新选择一台设备并核对授权目标。";
-        T Field<T>(string key) =>
-            Payload[key] is JsonValue node && node.TryGetValue<T>(out var value) && value is not null
-                ? value : throw new InvalidDataException(invalid);
-
-        var ip = Field<string>("ip");
-        var port = Field<int>("port");
-        var demo = Field<bool>("demo");
-        var https = Field<bool>("https");
-        if (Payload.Count != 7 || !Field<bool>("confirmed") || Field<long>("project") < 1 ||
-            Field<long>("device") < 1 || port is < 1 or > 65535 ||
+        var ip = Field<string>("ip", invalid);
+        var port = Field<int>("port", invalid);
+        var demo = Field<bool>("demo", invalid);
+        var https = Field<bool>("https", invalid);
+        if (Payload.Count != 7 || !Field<bool>("confirmed", invalid) || Field<long>("project", invalid) < 1 ||
+            Field<long>("device", invalid) < 1 || port is < 1 or > 65535 ||
             !IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork ||
             address.ToString() != ip || address.GetAddressBytes()[0] is 0 or 127 or >= 224)
             throw new InvalidDataException(invalid);

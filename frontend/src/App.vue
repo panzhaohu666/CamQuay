@@ -9,6 +9,8 @@ import {
   ClipboardList,
   Network,
   Radio,
+  Activity,
+  Folders,
   Cctv,
   ShieldCheck,
   Search,
@@ -36,6 +38,8 @@ import {
 } from 'lucide-vue-next'
 import Logo from './Logo.vue'
 import LoginPreview from './LoginPreview.vue'
+import DiscoveryPanel from './DiscoveryPanel.vue'
+import MonitorPanel from './MonitorPanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -59,7 +63,14 @@ const {
   loginDevice,
   loginDone,
   incoming,
-  found,
+  monitor,
+  locked,
+  discovering,
+  source,
+  destination,
+  groupSizes,
+  ungroup,
+  canRegroup,
   tasks,
   taskIndex,
   start,
@@ -92,12 +103,16 @@ const {
 } = workspace()
 const menu = [
   { key: 'inventory', name: '设备台账', icon: Cctv },
+  { key: 'discover', name: '设备发现', icon: Radio },
+  { key: 'monitor', name: '定时监测', icon: Activity },
   { key: 'plan', name: 'IP 规划', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
   { key: 'report', name: '交付报告', icon: ClipboardList },
 ] as const
 const headings: Record<Page, string> = {
   inventory: '管理设备清单，按需检查连接与设备信息。',
+  discover: '在已授权的本地网络发现设备，核对后再加入台账。',
+  monitor: '按固定名单定时检查设备，跟踪在线状态变化。',
   plan: '依据台账顺序规划地址，只生成预览。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
   report: '导出设备清单与最近一次检查结果。',
@@ -120,8 +135,7 @@ const dialogName = computed(
       remove: '移除台账记录',
       check: '确认检查名单',
       import: '确认导入清单',
-      listen: '接收设备公告',
-      found: '收到的设备公告',
+      regroup: '管理分组',
       help: '关于镜港',
       export: '导出交付报告',
       '': '',
@@ -138,14 +152,21 @@ const actionLabel = computed(
       check: '开始检查',
       import: '确认导入',
       demo: '切换模式',
-      listen: '开始接收',
-      found: '',
+      regroup: ungroup.value
+        ? '确认取消分组'
+        : groupSizes.value.has(destination.value) && destination.value
+          ? '确认合并'
+          : '保存分组',
       help: '',
       export: '',
       '': '',
     })[modal.value],
 )
 const task = computed(() => tasks.value[taskIndex.value])
+function resetGroupTarget() {
+  field.value = ''
+  ungroup.value = false
+}
 const dialog = ref<HTMLDialogElement>()
 const conflicts = computed(() => proposal.value.filter((row) => row.conflict).length)
 watch(modal, async (value) => {
@@ -166,20 +187,40 @@ onMounted(() => mutate('state'))
       <button
         v-for="item in menu"
         :key="item.key"
+        :data-nav-inventory="item.key === 'inventory' ? '' : undefined"
+        :data-nav-discover="item.key === 'discover' ? '' : undefined"
+        :data-nav-monitor="item.key === 'monitor' ? '' : undefined"
+        :disabled="locked && !(monitor.running && item.key === 'monitor')"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
       >
         <component :is="item.icon" />{{ item.name }}
+        <span
+          v-if="
+            item.key === 'monitor' && (monitor.active || monitor.changes.length || monitor.error)
+          "
+          class="live-count right"
+        >
+          {{ monitor.error ? '!' : monitor.changes.length || '运行中' }}
+        </span>
       </button>
       <div class="side-label">快速操作</div>
-      <button @click="show('listen')"><Radio />接收设备公告</button>
-      <button @click="output('xlsx', true)"><FileDown />下载导入模板</button>
+      <button
+        :disabled="locked || !data.devices.length"
+        data-manage-groups
+        @click="show('regroup')"
+      >
+        <Folders />管理分组
+      </button>
+      <button :disabled="locked" @click="output('xlsx', true)"><FileDown />下载导入模板</button>
       <div class="spacer"></div>
       <div class="side-info">
         <ShieldCheck /> 只读检查
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
-      <button @click="show('help')"><CircleHelp />使用说明 <small class="right">v0.2.0</small></button>
+      <button :disabled="locked" @click="show('help')">
+        <CircleHelp />使用说明 <small class="right">v0.3.0</small>
+      </button>
     </aside>
     <section class="body">
       <header>
@@ -187,22 +228,40 @@ onMounted(() => mutate('state'))
         <div class="select-wrap">
           <select
             aria-label="切换项目"
+            :disabled="locked"
             :value="data.project"
-            @change="mutate('state', { project: Number(($event.target as HTMLSelectElement).value) })"
+            @change="
+              mutate('state', { project: Number(($event.target as HTMLSelectElement).value) })
+            "
           >
-            <option v-for="p in data.projects" :key="p.id" :value="p.id">{{ p.name }}</option></select
+            <option v-for="p in data.projects" :key="p.id" :value="p.id">
+              {{ p.name }}
+            </option></select
           ><ChevronDown />
         </div>
-        <button class="icon" title="新建项目" @click="show('project')"><Plus /></button>
+        <button class="icon" :disabled="locked" title="新建项目" @click="show('project')">
+          <Plus />
+        </button>
         <div class="spacer"></div>
+        <button
+          v-if="(monitor.active || monitor.running) && page !== 'monitor'"
+          class="link monitor-link"
+          @click="navigate('monitor')"
+        >
+          <Activity />{{
+            monitor.running
+              ? '刷新中 ' + monitor.done + ' / ' + monitor.rows.length
+              : '监测中 · ' + monitor.rows.length + ' 台'
+          }}
+        </button>
         <span class="mode" :class="{ sim: data.demo }"
           ><i />{{ data.demo ? '演示模式 · 数据不保存' : '本地项目' }}</span
         >
-        <button class="plain" @click="show('demo')">
+        <button class="plain" :disabled="locked" @click="show('demo')">
           <FlaskConical />{{ data.demo ? '退出演示' : '体验演示' }}
         </button>
       </header>
-      <main>
+      <main :inert="monitor.running && page !== 'monitor'">
         <div class="heading">
           <div>
             <h1>{{ menu.find((m) => m.key === page)?.name }}</h1>
@@ -210,10 +269,14 @@ onMounted(() => mutate('state'))
           </div>
           <div class="row" v-if="page === 'inventory'">
             <button @click="loadFile"><FileUp />导入清单</button>
-            <button @click="show('export')" :disabled="!reportRows.length"><FileDown />导出报告</button>
+            <button @click="show('export')" :disabled="!reportRows.length">
+              <FileDown />导出报告
+            </button>
             <button class="primary" @click="editor()"><Plus />添加设备</button>
           </div>
-          <button v-else class="plain" @click="navigate('inventory')"><ChevronLeft />返回台账</button>
+          <button v-else :disabled="locked" class="plain" @click="navigate('inventory')">
+            <ChevronLeft />返回台账
+          </button>
         </div>
         <div v-if="error && !modal" class="warn">
           <CircleAlert />{{ error }}<button class="icon right" @click="error = ''"><X /></button>
@@ -272,6 +335,7 @@ onMounted(() => mutate('state'))
                       <input
                         type="checkbox"
                         aria-label="选择本页"
+                        data-page-select
                         :checked="!!selectedHere && selectedHere === visible.length"
                         :indeterminate="!!selectedHere && selectedHere < visible.length"
                         @change="togglePage"
@@ -372,11 +436,25 @@ onMounted(() => mutate('state'))
               </select>
               <button class="icon" :disabled="index <= 1" @click="index--"><ChevronLeft /></button>
               {{ index }} / {{ pages }}
-              <button class="icon" :disabled="index >= pages" @click="index++"><ChevronRight /></button>
+              <button class="icon" :disabled="index >= pages" @click="index++">
+                <ChevronRight />
+              </button>
             </footer>
           </div>
         </template>
 
+        <DiscoveryPanel
+          v-else-if="page === 'discover'"
+          :snapshot="data"
+          @busy="discovering = $event"
+          @edit="editor"
+          @inventory="navigate('inventory')"
+        />
+        <MonitorPanel
+          v-else-if="page === 'monitor'"
+          :monitor="monitor"
+          @inventory="navigate('inventory')"
+        />
         <div class="panel tool-page" v-else-if="page === 'plan'">
           <div class="panel-title">
             <Network />
@@ -434,7 +512,9 @@ onMounted(() => mutate('state'))
                 @click="taskIndex = i"
               >
                 <History />{{ t.time
-                }}<small>{{ t.results.length }} 台设备 · {{ count(t.results).online }} 台在线</small>
+                }}<small
+                  >{{ t.results.length }} 台设备 · {{ count(t.results).online }} 台在线</small
+                >
               </button>
             </div>
             <div class="task">
@@ -530,7 +610,11 @@ onMounted(() => mutate('state'))
                 >IPv4 地址 *<input placeholder="192.168.1.100" v-model.trim="edit.ip" required
               /></label>
               <label
-                >分组<input list="groups" placeholder="未分组" maxlength="80" v-model.trim="edit.group"
+                >分组<input
+                  list="groups"
+                  placeholder="未分组"
+                  maxlength="80"
+                  v-model.trim="edit.group"
               /></label>
               <label
                 >ONVIF 服务端口<input
@@ -569,7 +653,11 @@ onMounted(() => mutate('state'))
               placeholder="留空可取消分组"
           /></label>
           <label v-if="modal === 'project'"
-            >项目名称<input v-model.trim="field" required maxlength="60" placeholder="例：滨江园区一期"
+            >项目名称<input
+              v-model.trim="field"
+              required
+              maxlength="60"
+              placeholder="例：滨江园区一期"
           /></label>
           <p v-if="modal === 'demo'">
             {{
@@ -600,31 +688,66 @@ onMounted(() => mutate('state'))
               ><code>{{ r.ip }}:{{ r.port }} · {{ r.https ? 'HTTPS' : 'HTTP' }}</code>
             </div>
           </div>
-          <p v-if="modal === 'listen'">
-            {{
-              data.demo
-                ? '将在本地模拟收到设备公告。'
-                : '在默认网卡被动接收 8 秒 ONVIF Hello 公告。仅用于已授权的可信局域网。已开机的设备可能不会主动发送公告，可改用手动添加。'
-            }}
-          </p>
-          <template v-if="modal === 'found'"
-            ><p>
-              收到
-              {{ found.length }}
-              条可用公告。选择地址后请核实来源，再填写设备名称。没有收到公告时可手动添加。
+          <template v-if="modal === 'regroup'">
+            <label
+              >来源分组
+              <select v-model="source" data-group-source @change="resetGroupTarget">
+                <option v-for="g in groups" :key="g" :value="g">
+                  {{ g }} · {{ groupSizes.get(g) }} 台
+                </option>
+                <option v-if="groupSizes.has('')" value="">
+                  未分组 · {{ groupSizes.get('') }} 台
+                </option>
+              </select>
+            </label>
+            <label v-if="!ungroup"
+              >目标分组
+              <input
+                v-model.trim="field"
+                list="groups"
+                data-group-destination
+                required
+                maxlength="80"
+                placeholder="输入新名称，或选择已有分组进行合并"
+              />
+            </label>
+            <label v-if="source" class="toggle"
+              ><input type="checkbox" v-model="ungroup" />取消该组全部设备的分组</label
+            >
+            <p>
+              作用于「{{ projectName }}」中该组全部
+              {{ groupSizes.get(source) }} 台设备，包含筛选隐藏的记录。设备和检查历史都会保留。
             </p>
-            <button v-for="r in found" :key="r.ip" type="button" class="hint" @click="editor(r)">
-              <Plus />{{ r.ip }}:{{ r.port }}
-            </button></template
-          >
+            <p v-if="canRegroup" class="note">
+              <template v-if="ungroup">这些设备将移至「未分组」。</template>
+              <template v-else-if="groupSizes.has(destination)"
+                >合并到「{{ destination }}」后，该组将有
+                {{
+                  (groupSizes.get(source) || 0) + (groupSizes.get(destination) || 0)
+                }}
+                台设备。</template
+              >
+              <template v-else
+                >将{{ source ? '整组改名为' : '未分组的设备移至' }}「{{ destination }}」。</template
+              >
+            </p>
+          </template>
           <template v-if="modal === 'help'">
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.2.0 · MIT</small>
+              <small>v0.3.0 · MIT</small>
             </div>
             <p>
-              手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF 设备信息。
+              手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
+              设备信息。
+            </p>
+            <p>
+              在「设备发现」选择网卡并确认授权，核对候选设备后逐台添加。「管理分组」可对整组改名、合并或取消分组。
+            </p>
+            <p>
+              在台账勾选 1 至 100
+              台设备，进入「定时监测」确认名单。切换项目、切换演示模式或关闭程序会停止监测。
             </p>
             <p>
               需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备
@@ -657,14 +780,16 @@ onMounted(() => mutate('state'))
         </div>
         <div v-if="loginDone" class="actions">
           <button type="button" @click="navigate('history')"><History />查看检查记录</button>
-          <button type="button" class="primary" @click="show('')">完成</button>
+          <button type="button" class="primary" data-finish-login @click="show('')">完成</button>
         </div>
         <div v-else-if="actionLabel" class="actions">
           <button type="button" :disabled="!!busy" @click="show('')">取消</button>
           <button
-            :data-login-confirm="modal === 'login' && (data.demo || loginDevice?.https) ? '' : undefined"
+            :data-login-confirm="
+              modal === 'login' && (data.demo || loginDevice?.https) ? '' : undefined
+            "
             :data-simulate="modal === 'login' && data.demo ? '' : undefined"
-            :disabled="!!busy"
+            :disabled="!!busy || (modal === 'regroup' && !canRegroup)"
             :class="modal === 'remove' ? 'destructive' : 'primary'"
           >
             {{ actionLabel }}

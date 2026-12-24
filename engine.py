@@ -129,7 +129,63 @@ class Engine:
             raise ValueError("请重新选择本项目中的设备")
         return [by_id[k] for k in ids]
 
-    def _check(self, rows, notify):
+    def _confirm_context(self, p, fields):
+        if (
+            not isinstance(p, dict)
+            or set(p) != {"demo", "project", "confirmed"} | fields
+            or p["demo"] is not self.demo
+            or p["confirmed"] is not True
+            or type(p["project"]) is not int
+            or p["project"] != self.project
+        ):
+            raise ValueError("项目或操作范围已改变，请重新确认")
+
+    def _discover(self, p):
+        self._confirm_context(p, {"ip", "prefix", "mode"})
+        if p["mode"] not in ("hello", "probe"):
+            raise ValueError("请选择设备发现方式")
+        if not self.demo:
+            return onvif.discover(p["ip"], p["prefix"], p["mode"])
+        if p["ip"] not in ("192.0.2.1", "198.51.100.1") or p["prefix"] != 24:
+            raise ValueError("请重新选择演示网卡")
+        prefix = p["ip"].rsplit(".", 1)[0]
+        return [
+            dict(ip=f"{prefix}.{host}", https=tls, port=443 if tls else 80)
+            for host, tls in [(11, False), (150, True), (151, False)]
+        ]
+
+    def _refresh(self, p, notify):
+        self._confirm_context(p, {"targets"})
+        targets = p["targets"]
+        if not isinstance(targets, list) or not 1 <= len(targets) <= 100:
+            raise ValueError("每轮监测需要 1 至 100 台设备")
+        if any(
+            not isinstance(t, dict) or set(t) != {"id", "ip", "port", "https"}
+            for t in targets
+        ):
+            raise ValueError("设备名单格式错误，请重新选择")
+        rows = self._selection([t["id"] for t in targets])
+        for row, target in zip(rows, targets):
+            if any(
+                type(v) is not type(row[k]) or v != row[k] for k, v in target.items()
+            ):
+                raise ValueError("设备连接参数已变化，监测已停止，请重新确认名单")
+        self._check(rows, notify, periodic=True)
+
+    def _regroup(self, p):
+        self._confirm_context(p, {"source", "destination", "count"})
+        source = p["source"]
+        if not isinstance(source, str) or not isinstance(p["destination"], str):
+            raise ValueError("请核对分组名称")
+        dest = p["destination"].strip()
+        if source == dest:
+            raise ValueError("请选择不同的目标分组")
+        members = [r for r in self.db.devices(self.project) if r["group"] == source]
+        if not members or type(p["count"]) is not int or len(members) != p["count"]:
+            raise ValueError("分组成员数量已改变，请重新确认")
+        self.db.save(self.project, [dict(id=r["id"], group=dest) for r in members])
+
+    def _check(self, rows, notify, *, periodic=False):
         if len(rows) > 100:
             raise ValueError("每次最多检查 100 台，请分批选择")
         results = []
@@ -139,6 +195,12 @@ class Engine:
                 item = sample_result(row)
                 if item["status"] == "unknown":
                     item.update(status="online", detail="模拟 · 读取成功")
+                if periodic and (len(results) == 0 or row["id"] % 8 == 0):
+                    # Simulate a recoverable outage on each demo cycle.
+                    if row["status"] == "online":
+                        item.update(status="offline", detail="模拟 · 连接超时")
+                    else:
+                        item.update(status="online", detail="模拟 · 连接恢复")
                 results.append(item)
                 notify(dict(done=len(results), total=len(rows), name=row["name"]))
         else:
@@ -153,6 +215,9 @@ class Engine:
                             name=pending[job]["name"],
                         )
                     )
+        if periodic:
+            for item in results:
+                item["detail"] = "定时监测 · " + item["detail"]
         self.db.record(self.project, results)
 
     def _login(self, p):
@@ -210,6 +275,12 @@ class Engine:
             self.project = db.create_project(p["name"])
             if not self.demo:
                 self.local_project = self.project
+        elif action == "discover":
+            return self._discover(p)
+        elif action == "regroup":
+            self._regroup(p)
+        elif action == "refresh":
+            self._refresh(p, notify)
         elif action == "login":
             self._login(p)
         elif action == "history":

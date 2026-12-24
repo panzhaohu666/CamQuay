@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { ask } from './bridge.ts'
+import { useMonitor } from './monitor.ts'
 import {
   filterRows,
   selectedRows,
@@ -9,7 +10,7 @@ import {
   type Status,
 } from './inventory.ts'
 
-export type Page = 'inventory' | 'plan' | 'history' | 'report'
+export type Page = 'inventory' | 'discover' | 'monitor' | 'plan' | 'history' | 'report'
 type Dialog =
   | 'edit'
   | 'login'
@@ -19,15 +20,13 @@ type Dialog =
   | 'remove'
   | 'check'
   | 'import'
-  | 'listen'
-  | 'found'
+  | 'regroup'
   | 'help'
   | 'export'
   | ''
 type RecordRow = Pick<Device, 'id' | 'name' | 'ip' | 'detail' | 'status'>
 type Task = { id: number; time: string; results: RecordRow[] }
 type Proposal = { id: number; name: string; ip: string; next: string; conflict: string }
-type Hint = Pick<Device, 'ip' | 'port' | 'https'>
 export const labels = { online: '在线', offline: '离线', error: '异常', unknown: '未检查' }
 export function workspace() {
   const data = ref<Snapshot>({ demo: false, project: 1, projects: [], devices: [] })
@@ -46,8 +45,10 @@ export function workspace() {
     size = ref(25)
   const field = ref(''),
     edit = ref<Partial<Device>>({}),
-    incoming = ref<Partial<Device>[]>([]),
-    found = ref<Hint[]>([])
+    incoming = ref<Partial<Device>[]>([])
+  const source = ref('')
+  const ungroup = ref(false)
+  const discovering = ref(false)
   const loginDevice = ref<Device>()
   const loginDone = ref(false)
   const tasks = ref<Task[]>([]),
@@ -59,11 +60,28 @@ export function workspace() {
   const projectName = computed(
     () => data.value.projects.find((p) => p.id === data.value.project)?.name || '',
   )
-  const groups = computed(() =>
-    [...new Set(data.value.devices.map((r) => r.group).filter(Boolean))].sort(),
+  const groupSizes = computed(() => {
+    const sizes = new Map<string, number>()
+    for (const row of data.value.devices) sizes.set(row.group, (sizes.get(row.group) || 0) + 1)
+    return sizes
+  })
+  const groups = computed(() => [...groupSizes.value.keys()].filter(Boolean).sort())
+  const destination = computed(() => (ungroup.value ? '' : field.value.trim()))
+  const canRegroup = computed(
+    () =>
+      groupSizes.value.has(source.value) &&
+      source.value !== destination.value &&
+      (ungroup.value || !!destination.value),
   )
   const filtered = computed(() =>
-    filterRows(data.value.devices, query.value, zone.value, status.value, order.value, direction.value),
+    filterRows(
+      data.value.devices,
+      query.value,
+      zone.value,
+      status.value,
+      order.value,
+      direction.value,
+    ),
   )
   const selected = computed(() => selectedRows(filtered.value, ids.value))
   const pages = computed(() => Math.max(1, Math.ceil(filtered.value.length / size.value)))
@@ -74,6 +92,42 @@ export function workspace() {
   const reportRows = computed(() => (selected.value.length ? selected.value : filtered.value))
   const stats = computed(() => count(data.value.devices))
   const ready = computed(() => data.value.projects.length > 0)
+  function applyResults(result: Snapshot) {
+    data.value = result
+    // A result can move a selected device outside the status or search filter.
+    const kept = selected.value.map((row) => row.id)
+    if (kept.length !== ids.value.length) ids.value = kept
+    index.value = Math.min(index.value, pages.value)
+  }
+  const monitor = useMonitor(
+    data,
+    selected,
+    () => !!busy.value || !!modal.value || discovering.value,
+    applyResults,
+    ask,
+  )
+  const locked = computed(() => discovering.value || monitor.running || !!busy.value)
+  watch(
+    () => monitor.rounds,
+    (round) => {
+      if (round && page.value === 'history') void run('读取检查记录', loadHistory)
+    },
+  )
+  watch(
+    () => monitor.error,
+    (reason) => {
+      if (reason && page.value !== 'monitor') flash('监测已停止 · ' + reason)
+    },
+  )
+  watch(
+    () => monitor.changes,
+    (changes) => {
+      if (changes.length && page.value !== 'monitor')
+        flash(
+          changes[0].name + ' · ' + labels[changes[0].before] + ' → ' + labels[changes[0].after],
+        )
+    },
+  )
   let timer: number
   function count(rows: { status: Status }[]) {
     const result = { online: 0, offline: 0, error: 0, unknown: 0 }
@@ -112,6 +166,10 @@ export function workspace() {
   function show(d: Dialog) {
     error.value = ''
     field.value = ''
+    if (d === 'regroup') {
+      source.value = zone.value || groups.value[0] || ''
+      ungroup.value = false
+    }
     loginDevice.value = undefined
     loginDone.value = false
     modal.value = d
@@ -139,12 +197,9 @@ export function workspace() {
       const updated = result.devices.find((d) => d.id === row.id)
       if (result.project !== project || result.demo !== demo || !updated)
         throw new Error('设备清单已变化，请重新选择设备。')
-      data.value = result
+      applyResults(result)
       loginDevice.value = updated
       loginDone.value = true
-      // A changed status or model can move the device outside the current filter.
-      ids.value = selected.value.map((d) => d.id)
-      index.value = Math.min(index.value, pages.value)
     })
   }
   function editor(row?: Partial<Device>) {
@@ -152,7 +207,7 @@ export function workspace() {
     show('edit')
   }
   async function run(title: string, work: () => Promise<void>) {
-    if (busy.value) return
+    if (locked.value) return
     busy.value = title
     error.value = ''
     progress.value = { done: 0, total: 0, name: '' }
@@ -182,7 +237,7 @@ export function workspace() {
       if (action === 'check') {
         page.value = 'history'
         await loadHistory()
-      } else page.value = 'inventory'
+      } else if (action !== 'save' || page.value !== 'discover') page.value = 'inventory'
       if (message) flash(message)
     })
   }
@@ -199,17 +254,30 @@ export function workspace() {
         return mutate('demo', { enabled: !data.value.demo })
       case 'group':
         return mutate('group', { ids: keys, group: field.value }, '已更新分组')
+      case 'regroup':
+        if (!canRegroup.value) return
+        return mutate(
+          'regroup',
+          {
+            project: data.value.project,
+            demo: data.value.demo,
+            confirmed: true,
+            source: source.value,
+            destination: destination.value,
+            count: groupSizes.value.get(source.value),
+          },
+          '已更新整组设备',
+        )
       case 'remove':
         return mutate('remove', { ids: keys }, '已从台账移除')
       case 'check':
         return mutate('check', { ids: keys, confirmed: true }, '检查完成，已记录逐台结果')
       case 'import':
-        return mutate('save', { rows: incoming.value }, '已导入 ' + incoming.value.length + ' 台设备')
-      case 'listen':
-        return run('接收设备公告，最多 8 秒', async () => {
-          found.value = await ask<Hint[]>('listen', { confirmed: true })
-          show('found')
-        })
+        return mutate(
+          'save',
+          { rows: incoming.value },
+          '已导入 ' + incoming.value.length + ' 台设备',
+        )
     }
   }
   function loadFile() {
@@ -262,7 +330,14 @@ export function workspace() {
     loginDevice,
     loginDone,
     incoming,
-    found,
+    monitor,
+    locked,
+    discovering,
+    source,
+    destination,
+    groupSizes,
+    ungroup,
+    canRegroup,
     tasks,
     taskIndex,
     start,
