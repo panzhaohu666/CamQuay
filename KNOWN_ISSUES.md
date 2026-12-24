@@ -6,6 +6,7 @@
 
 - **证据**　在本机受限沙箱运行 `CamQuay.exe --smoke-test`，v0.2.0 和 v0.3.0 均在 `CreateCoreWebView2ControllerAsync` 返回 `0x8000FFFF (E_UNEXPECTED)`。v0.3.0 的 [GitHub Actions Windows 界面测试](https://github.com/panzhaohu666/CamQuay/actions/runs/51528156828) 通过。
 - **v0.4.0 复测**　本机构建已通过桌面桥接、视频帧和打包引擎测试。受限沙箱内运行同一启动测试，仍在 WebView2 初始化时返回 `0x8000FFFF`。
+- **同一环境下的独立现象**　视频预览的 .NET HTTPS 测试在 Schannel 客户端初始化时返回 `0x8009030E`。在本机回环中切换两种测试服务端，均未收到 TLS 握手数据。未确定它与 WebView2 问题有相同根因，请在普通 Windows 会话中分别核验。
 - **影响**　该沙箱中无法加载主界面。尚未确认同一台电脑在普通 Windows 桌面会话中能否启动，根因待查。
 - **下一步**　在普通桌面使用同一发布包运行 `CamQuay.exe --demo`，对照沙箱复测并记录 Windows、WebView2 版本和脱敏错误信息。
 - **关闭条件**　确认普通桌面能加载台账并完成演示操作，且已修复沙箱问题或确认并记录触发限制及可用的验证方式。

@@ -217,4 +217,5 @@ if (args.Length == 1)
         if (!engine.HasExited) engine.Kill(entireProcessTree: true);
     }
     Console.WriteLine("Packaged engine pipe checks passed.");
+    await JpegFeedTests.CheckHttps();
 }

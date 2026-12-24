@@ -225,6 +225,7 @@ export function workspace() {
     tasks.value = await ask<Task[]>('history')
   }
   function navigate(dest: Page) {
+    toast.value = ''
     page.value = dest
     show('')
     if (dest === 'history') void run('读取检查记录', loadHistory)

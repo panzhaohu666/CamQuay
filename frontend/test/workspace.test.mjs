@@ -205,6 +205,9 @@ test('整组操作按项目全组确认，不受台账搜索和勾选的影响',
     },
   })
   assert.deepEqual(ui.groups.value, ['南区'])
+  assert.ok(ui.toast.value)
+  ui.navigate('video')
+  assert.equal(ui.toast.value, '')
 })
 
 test('从发现结果添加后保留候选列表页面，避免重复发现', async () => {

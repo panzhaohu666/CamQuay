@@ -1,5 +1,10 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Security;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.Text;
 
 namespace CamQuay;
 
@@ -59,6 +64,69 @@ internal static class JpegFeedTests
             return;
         }
         throw new Exception("接受了无效的预览响应");
+    }
+
+    // Trust the local fixture only in this test client, without installing a certificate.
+    internal static async Task CheckHttps()
+    {
+        using var key = RSA.Create(2048);
+        var authority = new CertificateRequest("CN=CamQuay test root", key, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        authority.CertificateExtensions.Add(new X509BasicConstraintsExtension(true, false, 0, true));
+        authority.CertificateExtensions.Add(new X509KeyUsageExtension(X509KeyUsageFlags.KeyCertSign, true));
+        var now = DateTimeOffset.UtcNow;
+        using var root = authority.CreateSelfSigned(now.AddMinutes(-5), now.AddHours(1));
+        using var serverKey = RSA.Create(2048);
+        var request = new CertificateRequest("CN=localhost", serverKey, HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1);
+        var names = new SubjectAlternativeNameBuilder();
+        names.AddIpAddress(IPAddress.Loopback);
+        request.CertificateExtensions.Add(names.Build());
+        request.CertificateExtensions.Add(new X509BasicConstraintsExtension(false, false, 0, true));
+        request.CertificateExtensions.Add(new X509EnhancedKeyUsageExtension(new OidCollection { new("1.3.6.1.5.5.7.3.1") }, false));
+        using var leaf = request.Create(root, now.AddMinutes(-2), now.AddMinutes(10), RandomNumberGenerator.GetBytes(16));
+        using var pair = leaf.CopyWithPrivateKey(serverKey);
+        using var serverCert = X509CertificateLoader.LoadPkcs12(pair.Export(X509ContentType.Pkcs12), (string?)null);
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        var token = timeout.Token;
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var url = new Uri($"https://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/preview");
+        async Task Serve(bool video)
+        {
+            using var connection = await listener.AcceptTcpClientAsync(token);
+            using var tls = new SslStream(connection.GetStream());
+            await tls.AuthenticateAsServerAsync(new SslServerAuthenticationOptions { ServerCertificate = serverCert }, token);
+            using var reader = new StreamReader(tls, Encoding.ASCII, false, 1024, leaveOpen: true);
+            Check(await reader.ReadLineAsync(token) == "GET /preview HTTP/1.1", "预览请求路径有误");
+            while (await reader.ReadLineAsync(token) is { Length: > 0 }) { }
+            var type = video ? Mime : "image/jpeg";
+            byte[] body = video
+                ? [.. "--cam\r\nContent-Type: image/jpeg\r\n\r\n"u8, .. One,
+                   .. "\r\n--cam\r\nContent-Type: image/jpeg\r\n\r\n"u8, .. Two, .. "\r\n--cam--\r\n"u8]
+                : One;
+            var headers = $"HTTP/1.1 200 OK\r\nContent-Type: {type}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n";
+            await tls.WriteAsync(Encoding.ASCII.GetBytes(headers), token);
+            await tls.WriteAsync(body, token);
+        }
+        foreach (bool video in new[] { false, true })
+        {
+            var pending = Serve(video);
+            using var feed = new JpegFeed(url, new SocketsHttpHandler
+            {
+                UseProxy = false, AllowAutoRedirect = false, UseCookies = false,
+                SslOptions = new SslClientAuthenticationOptions
+                {
+                    CertificateChainPolicy = new X509ChainPolicy
+                    {
+                        TrustMode = X509ChainTrustMode.CustomRootTrust, CustomTrustStore = { root },
+                        DisableCertificateDownloads = true, RevocationMode = X509RevocationMode.NoCheck
+                    }
+                }
+            });
+            Check((await feed.NextAsync(token)).SequenceEqual(One), "HTTPS 首帧不一致");
+            if (video) Check((await feed.NextAsync(token)).SequenceEqual(Two), "HTTPS 连续帧不一致");
+            await pending;
+        }
+        Console.WriteLine("HTTPS loopback JPEG and MJPEG transport checks passed.");
     }
 
     internal static async Task Run()
