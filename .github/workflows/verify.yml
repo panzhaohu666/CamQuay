@@ -55,3 +55,24 @@ jobs:
           name: CamQuay-win-x64
           path: dist/CamQuay/
           if-no-files-found: error
+
+# Additional branch-only job for the released binaries
+  verify-published-installer:
+    if: github.repository == 'panzhaohu666/CamQuay' && github.ref == 'refs/heads/verify/v1.0.0-installer' && github.event_name == 'push'
+    runs-on: windows-latest
+    timeout-minutes: 12
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify released installer, duplicate guard, coexistence, removal and inventory
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        env:
+          RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: .\installer\Verify-Downloads.ps1
