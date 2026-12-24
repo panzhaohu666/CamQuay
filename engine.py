@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from core import onvif, reports
+from core.configuration import Configurator, result as config_result
 from core.store import Store, normalize
 
 
@@ -109,6 +110,7 @@ class Engine:
             key = self.local_project
         self.close()
         self.db, self.project, self.demo = db, key, demo
+        self.config = Configurator()
 
     def snapshot(self):
         return dict(
@@ -258,8 +260,32 @@ class Engine:
             )
         self.db.record(self.project, [result])
 
+    def _configure(self, p, apply):
+        fields = {"device", "ip", "port", "https", "kind", "value"}
+        if apply:
+            fields.add("ticket")
+        if not self.demo:
+            fields.update(("username", "password"))
+        try:
+            self._confirm_context(p, fields)
+            row = self._selection([p["device"]])[0]
+        except ValueError:
+            return config_result("failed", "项目、授权或名单无效，请重新预检")
+        if any(
+            type(p[k]) is not type(row[k]) or p[k] != row[k]
+            for k in ("ip", "port", "https")
+        ):
+            return config_result("failed", "连接参数已变更，请重新预检")
+        return self.config.run(row, p, apply)
+
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
+        if action in ("configInspect", "configApply"):
+            return self._configure(p, action == "configApply")
+        if action in ("project", "save", "remove", "demo") or (
+            action == "state" and "project" in p
+        ):
+            self.config.clear()
         if action == "state":
             if "project" in p:
                 db.devices(p["project"])

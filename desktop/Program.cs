@@ -181,7 +181,9 @@ internal sealed class MainWindow : Form
                 Reply(new { id = request.Id, ok = true, data = request.Interfaces(demo) });
                 return;
             }
-            var line = request.Prepare(ChooseFile, PromptLogin, demo);
+            var line = request.IsConfig
+                ? request.PrepareConfig(previews.Inventory, demo, PromptConfig)
+                : request.Prepare(ChooseFile, PromptLogin, demo);
             if (line is null)
             {
                 Reply(new { id = request.Id, ok = true, data = (object?)null });
@@ -214,7 +216,8 @@ internal sealed class MainWindow : Form
         }
         catch (Exception ex)
         {
-            Failure(request?.Action == "login" ? "授权读取中断，请重新启动 CamQuay。" : $"请求失败。{ex.Message}");
+            Failure(request?.IsConfig == true ? "配置通信中断，请人工核对设备状态后再试。" :
+                request?.Action == "login" ? "授权读取中断，请重新启动 CamQuay。" : $"请求失败。{ex.Message}");
         }
     }
 
@@ -243,6 +246,13 @@ internal sealed class MainWindow : Form
     {
         if (smoke || stopping) return null;
         using var dialog = new LoginDialog(ip, port);
+        return dialog.Prompt(this);
+    }
+
+    private (string Username, string Password)? PromptConfig(PreviewTarget target, string kind, string value, bool apply)
+    {
+        if (smoke || stopping) return null;
+        using var dialog = new LoginDialog(target, kind, value, apply);
         return dialog.Prompt(this);
     }
 
@@ -319,7 +329,7 @@ internal sealed class MainWindow : Form
         await WaitFor("""!!document.querySelector('td[title="验证新分组"]')""", "检查更新后的分组");
         await Click("button[data-nav-video]", "打开视频预览");
         await WaitFor("document.querySelectorAll('[data-live-frame]').length === 4", "四路演示画面");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-video.png");
         await Click("button[data-tile-3]", "选择第三路");
         await Click("button[data-single]", "单画面");
         await Click("button[data-stream]", "切换辅码流");
@@ -331,7 +341,18 @@ internal sealed class MainWindow : Form
                 throw new InvalidDataException("截图与选中画面的分辨率不符。");
         await Click("button[data-stop-video]", "停止预览");
         await WaitFor("!document.querySelector('[data-live-frame]')", "释放预览");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop");
+        await Click("button[data-nav-inventory]", "返回台账选择配置设备");
+        await WaitFor("document.querySelectorAll('input[data-select-device]').length >= 3", "可配置的演示设备");
+        for (int row = 1; row <= 3; row++)
+            await Click($"tbody tr:nth-child({row}) input[data-select-device]:not(:checked)", $"勾选第 {row} 台设备");
+        await WaitFor("document.querySelectorAll('input[data-select-device]:checked').length === 3", "三台演示设备");
+        await Click("button[data-nav-config]", "批量配置");
+        await Click("button[data-inspect-config]", "只读预检");
+        await Click("button[data-apply-config]", "核对配置计划");
+        await Click("dialog[open] button[data-confirm-config]", "确认模拟写入");
+        await WaitFor("document.querySelectorAll('[data-config-verified] tbody tr').length === 3", "三台设备模拟回读");
+        await Capture("CamQuay-preview.png");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, configuration preflight, confirmation and readback for three demo devices");
         ExitCode = 0;
         Close();
     }

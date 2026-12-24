@@ -39,6 +39,7 @@ internal sealed class PreviewHost : IDisposable
     }
 
     private readonly PreviewInventory inventory = new();
+    internal PreviewInventory Inventory => inventory;
     private readonly Dictionary<long, Channel> channels = [];
     private long serial;
 

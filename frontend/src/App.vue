@@ -11,6 +11,7 @@ import {
   Radio,
   Activity,
   Video,
+  SlidersHorizontal,
   Folders,
   Cctv,
   ShieldCheck,
@@ -42,6 +43,7 @@ import LoginPreview from './LoginPreview.vue'
 import DiscoveryPanel from './DiscoveryPanel.vue'
 import MonitorPanel from './MonitorPanel.vue'
 import VideoPanel from './VideoPanel.vue'
+import ConfigPanel from './ConfigPanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -67,6 +69,8 @@ const {
   incoming,
   monitor,
   locked,
+  canNavigate,
+  configuring,
   discovering,
   source,
   destination,
@@ -108,6 +112,7 @@ const menu = [
   { key: 'discover', name: '设备发现', icon: Radio },
   { key: 'monitor', name: '定时监测', icon: Activity },
   { key: 'video', name: '视频预览', icon: Video },
+  { key: 'config', name: '批量配置', icon: SlidersHorizontal },
   { key: 'plan', name: 'IP 规划', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
   { key: 'report', name: '交付报告', icon: ClipboardList },
@@ -117,6 +122,7 @@ const headings: Record<Page, string> = {
   discover: '在已授权的本地网络发现设备，核对后再加入台账。',
   monitor: '按固定名单定时检查设备，跟踪在线状态变化。',
   video: '选择画面后可更换设备、切换码流或保存截图。',
+  config: '先预检当前配置，确认后逐台写入并回读验证。',
   plan: '依据台账顺序规划地址，只生成预览。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
   report: '导出设备清单与最近一次检查结果。',
@@ -195,7 +201,8 @@ onMounted(() => mutate('state'))
         :data-nav-discover="item.key === 'discover' ? '' : undefined"
         :data-nav-monitor="item.key === 'monitor' ? '' : undefined"
         :data-nav-video="item.key === 'video' ? '' : undefined"
-        :disabled="locked && !(monitor.running && item.key === 'monitor')"
+        :data-nav-config="item.key === 'config' ? '' : undefined"
+        :disabled="!canNavigate(item.key)"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
       >
@@ -206,7 +213,13 @@ onMounted(() => mutate('state'))
           "
           class="live-count right"
         >
-          {{ monitor.error ? '!' : monitor.changes.length || '运行中' }}
+          {{
+            monitor.error
+              ? '!'
+              : monitor.active && page === 'config'
+                ? '暂停'
+                : monitor.changes.length || '运行中'
+          }}
         </span>
       </button>
       <div class="side-label">快速操作</div>
@@ -220,11 +233,11 @@ onMounted(() => mutate('state'))
       <button :disabled="locked" @click="output('xlsx', true)"><FileDown />下载导入模板</button>
       <div class="spacer"></div>
       <div class="side-info">
-        <ShieldCheck /> 只读检查
+        <ShieldCheck /> 写入前需确认
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.4.0</small>
+        <CircleHelp />使用说明 <small class="right">v0.5.0</small>
       </button>
     </aside>
     <section class="body">
@@ -251,12 +264,16 @@ onMounted(() => mutate('state'))
         <button
           v-if="(monitor.active || monitor.running) && page !== 'monitor'"
           class="link monitor-link"
+          :disabled="!canNavigate('monitor')"
+          :title="page === 'config' ? '离开批量配置页后自动恢复监测' : '打开定时监测'"
           @click="navigate('monitor')"
         >
           <Activity />{{
-            monitor.running
-              ? '刷新中 ' + monitor.done + ' / ' + monitor.rows.length
-              : '监测中 · ' + monitor.rows.length + ' 台'
+            page === 'config'
+              ? '监测暂停 · 离页恢复'
+              : monitor.running
+                ? '刷新中 ' + monitor.done + ' / ' + monitor.rows.length
+                : '监测中 · ' + monitor.rows.length + ' 台'
           }}
         </button>
         <span class="mode" :class="{ sim: data.demo }"
@@ -370,6 +387,7 @@ onMounted(() => mutate('state'))
                       <input
                         type="checkbox"
                         :aria-label="'选择 ' + d.name"
+                        data-select-device
                         :value="d.id"
                         v-model="ids"
                       />
@@ -461,6 +479,13 @@ onMounted(() => mutate('state'))
           @inventory="navigate('inventory')"
         />
         <VideoPanel v-else-if="page === 'video'" :snapshot="data" :selected="selected" />
+        <ConfigPanel
+          v-else-if="page === 'config'"
+          :snapshot="data"
+          :selected="selected"
+          @busy="configuring = $event"
+          @inventory="navigate('inventory')"
+        />
         <div class="panel tool-page" v-else-if="page === 'plan'">
           <div class="panel-title">
             <Network />
@@ -740,7 +765,7 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.4.0 · MIT</small>
+              <small>v0.5.0 · MIT</small>
             </div>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
@@ -756,6 +781,15 @@ onMounted(() => mutate('state'))
             <p>
               在「视频预览」选择画面后点播放，填写本机台账中对应设备的 HTTPS MJPEG 或 JPEG
               路径。截图含设备信息，请妥善保管。离开预览页会停止播放。
+            </p>
+            <p>
+              在台账勾选 1 至 20 台设备，进入「批量配置」调整设备名称、手动时钟、OSD
+              文字或码率上限。此页暂停定时监测，离开后恢复。正式设备需使用
+              HTTPS，预检及写入均需逐台授权。
+            </p>
+            <p>
+              预检通过后，请在 5
+              分钟内核对原值和计划值，确认后才会写入设备。失败或回读结果不确定时停止后续操作，已执行的更改不会自动回滚。
             </p>
             <p>
               需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备

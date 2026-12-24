@@ -10,7 +10,15 @@ import {
   type Status,
 } from './inventory.ts'
 
-export type Page = 'inventory' | 'discover' | 'monitor' | 'video' | 'plan' | 'history' | 'report'
+export type Page =
+  | 'inventory'
+  | 'discover'
+  | 'monitor'
+  | 'video'
+  | 'config'
+  | 'plan'
+  | 'history'
+  | 'report'
 type Dialog =
   | 'edit'
   | 'login'
@@ -49,6 +57,7 @@ export function workspace() {
   const source = ref('')
   const ungroup = ref(false)
   const discovering = ref(false)
+  const configuring = ref(false)
   const loginDevice = ref<Device>()
   const loginDone = ref(false)
   const tasks = ref<Task[]>([]),
@@ -102,11 +111,16 @@ export function workspace() {
   const monitor = useMonitor(
     data,
     selected,
-    () => !!busy.value || !!modal.value || discovering.value,
+    () => !!busy.value || !!modal.value || discovering.value || page.value === 'config',
     applyResults,
     ask,
   )
-  const locked = computed(() => discovering.value || monitor.running || !!busy.value)
+  const locked = computed(
+    () => configuring.value || discovering.value || monitor.running || !!busy.value,
+  )
+  function canNavigate(dest: Page) {
+    return !locked.value || (!configuring.value && monitor.running && dest === 'monitor')
+  }
   watch(
     () => monitor.rounds,
     (round) => {
@@ -164,6 +178,7 @@ export function workspace() {
     ids.value = [...set]
   }
   function show(d: Dialog) {
+    if (configuring.value) return
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -225,6 +240,7 @@ export function workspace() {
     tasks.value = await ask<Task[]>('history')
   }
   function navigate(dest: Page) {
+    if (!canNavigate(dest)) return
     toast.value = ''
     page.value = dest
     show('')
@@ -333,6 +349,8 @@ export function workspace() {
     incoming,
     monitor,
     locked,
+    canNavigate,
+    configuring,
     discovering,
     source,
     destination,

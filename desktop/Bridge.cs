@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
@@ -93,7 +94,7 @@ internal sealed record Adapter(
 
 internal sealed record PreviewTarget(long Project, long Device, string Ip, int Port);
 
-// Only an engine snapshot can establish the inventory allowed for HTTPS preview.
+// Only an engine snapshot can establish the inventory allowed for HTTPS preview and configuration.
 internal sealed class PreviewInventory
 {
     private readonly HashSet<PreviewTarget> targets = [];
@@ -150,8 +151,10 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 action is "state" or "project" or "save" or "remove" or "group" or "plan" or "check"
                     or "regroup" or "refresh" or "interfaces" or "discover"
                     or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
+                    or "configInspect" or "configApply"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
-                obj["payload"] is JsonObject payload && (action != "login" || obj.Count == 3))
+                obj["payload"] is JsonObject payload &&
+                (action is not ("login" or "configInspect" or "configApply") || obj.Count == 3))
                 return new Request(id, action, payload);
         }
         catch (JsonException ex)
@@ -166,6 +169,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         bool? currentDemo = null)
     {
         if (IsPreview) throw new InvalidDataException("视频预览仅由桌面端处理。");
+        if (IsConfig) throw new InvalidDataException("配置操作需先核对设备并单独授权。");
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
@@ -186,6 +190,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
     }
 
     internal bool IsPreview => Action is "previewOpen" or "previewClose" or "previewFrame" or "captureFrame";
+    internal bool IsConfig => Action is "configInspect" or "configApply";
 
     internal T Field<T>(string key, string error) =>
         Payload[key] is JsonValue node && node.TryGetValue<T>(out var value) && value is not null
@@ -219,28 +224,90 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         !string.IsNullOrEmpty(password) && password.EnumerateRunes().Count() <= 256 &&
         !username.Any(char.IsControl) && !password.Any(char.IsControl);
 
-    private string? PrepareLogin(Func<string, int, (string Username, string Password)?>? requestLogin)
+    private PreviewTarget ConfirmTarget(int fieldCount)
     {
         const string invalid = "请重新选择一台设备并核对授权目标。";
         var ip = Field<string>("ip", invalid);
         var port = Field<int>("port", invalid);
-        var demo = Field<bool>("demo", invalid);
-        var https = Field<bool>("https", invalid);
-        if (Payload.Count != 7 || !Field<bool>("confirmed", invalid) || Field<long>("project", invalid) < 1 ||
-            Field<long>("device", invalid) < 1 || port is < 1 or > 65535 ||
+        var project = Field<long>("project", invalid);
+        var device = Field<long>("device", invalid);
+        if (Payload.Count != fieldCount || !Field<bool>("confirmed", invalid) || project < 1 ||
+            device < 1 || port is < 1 or > 65535 ||
             !IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork ||
             address.ToString() != ip || address.GetAddressBytes()[0] is 0 or 127 or >= 224)
             throw new InvalidDataException(invalid);
+        return new PreviewTarget(project, device, ip, port);
+    }
+
+    private string? PrepareLogin(Func<string, int, (string Username, string Password)?>? requestLogin)
+    {
+        const string invalid = "请重新选择一台设备并核对授权目标。";
+        var target = ConfirmTarget(7);
+        var demo = Field<bool>("demo", invalid);
+        var https = Field<bool>("https", invalid);
 
         if (demo) return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
         if (!https) throw new InvalidDataException("授权读取仅支持 HTTPS。");
-        var credentials = requestLogin?.Invoke(ip, port);
+        var credentials = requestLogin?.Invoke(target.Ip, target.Port);
+        return credentials is { } login ? WithLogin(Payload.DeepClone().AsObject(), login) : null;
+    }
+
+    internal string? PrepareConfig(PreviewInventory inventory, bool demo,
+        Func<PreviewTarget, string, string, bool, (string Username, string Password)?> prompt)
+    {
+        const string invalid = "请重新核对配置目标、参数和预检结果。";
+        if (!IsConfig || Field<bool>("demo", invalid) != demo) throw new InvalidDataException(invalid);
+        bool apply = Action == "configApply";
+        var target = ConfirmTarget(apply ? 10 : 9);
+        var https = Field<bool>("https", invalid);
+        var kind = Field<string>("kind", invalid);
+        var value = Field<string>("value", invalid);
+        if (kind is "name" or "osd")
+        {
+            if (value.EnumerateRunes().Any(r => Rune.GetUnicodeCategory(r) is UnicodeCategory.Control or
+                UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator))
+                throw new InvalidDataException(invalid);
+            value = value.Trim();
+            if (value.Length == 0 || value.EnumerateRunes().Count() > (kind == "name" ? 80 : 64))
+                throw new InvalidDataException(invalid);
+        }
+        else if (kind == "bitrate")
+        {
+            if (value.Length is < 2 or > 5 || value[0] == '0' || !value.All(char.IsAsciiDigit) ||
+                !int.TryParse(value, out var rate) || rate is < 64 or > 65536)
+                throw new InvalidDataException(invalid);
+        }
+        else if (kind != "time" || value != "utc") throw new InvalidDataException(invalid);
+        if (apply)
+        {
+            var ticket = Field<string>("ticket", invalid);
+            if (ticket.Length != 32 || !ticket.All(char.IsAsciiHexDigitLower))
+                throw new InvalidDataException(invalid);
+        }
+
+        var payload = Payload.DeepClone().AsObject();
+        payload["value"] = value;
+        if (demo) return JsonSerializer.Serialize(new { id = Id, action = Action, payload });
+        if (!https) throw new InvalidDataException("配置设备仅支持 HTTPS。");
+        var address = new JsonObject
+        {
+            ["project"] = target.Project, ["device"] = target.Device, ["ip"] = target.Ip,
+            ["port"] = target.Port, ["https"] = https, ["demo"] = demo, ["confirmed"] = true
+        };
+        inventory.Confirm(address);
+        var credentials = prompt(target, kind, value, apply);
         if (credentials is not { } login) return null;
+        // The modal prompt can process engine replies while the operator checks the target.
+        if (!inventory.Contains(target)) throw new InvalidDataException(invalid);
+        return WithLogin(payload, login);
+    }
+
+    private string WithLogin(JsonObject payload, (string Username, string Password) login)
+    {
         if (!ValidInput(login.Username, login.Password))
             throw new InvalidDataException("账号或密码为空、过长或包含控制字符。");
 
         // 只在发往引擎的单次消息内加入凭据，绝不修改 WebView 请求。
-        var payload = Payload.DeepClone().AsObject();
         payload["username"] = login.Username;
         payload["password"] = login.Password;
         return JsonSerializer.Serialize(new { id = Id, action = Action, payload });

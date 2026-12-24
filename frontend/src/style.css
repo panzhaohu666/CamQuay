@@ -254,6 +254,7 @@ aside .active .live-count {
 .monitor-link {
   font-size: 13px;
   margin-right: 12px;
+  flex-shrink: 0;
 }
 main[inert] {
   opacity: 0.72;
@@ -999,7 +1000,7 @@ code {
     display: none;
   }
 }
-@media (max-height: 830px) {
+@media (max-height: 880px) {
   .side-info {
     display: none;
   }
@@ -1015,7 +1016,7 @@ code {
     margin-top: 14px;
   }
   aside button {
-    height: 38px;
+    height: 37px;
   }
   .stats .stat {
     height: 72px;
