@@ -50,6 +50,55 @@ foreach (var bad in new[] {
     catch (InvalidDataException) { continue; }
     throw new Exception("接受了无效请求");
 }
+string Login(bool demo, bool https) => System.Text.Json.JsonSerializer.Serialize(new {
+    id = 11, action = "login",
+    payload = new { project = 2, device = 1, ip = "192.0.2.11", port = 443, https, demo, confirmed = true }
+});
+var simulated = Request.Parse(Login(true, false));
+var preview = JsonNode.Parse(simulated.Prepare((_, _) => throw new Exception("演示不应弹框"))!)!;
+Check(preview["payload"]!.AsObject().Count == 7 && preview["payload"]!["demo"]!.GetValue<bool>(),
+    "演示模式仅转发目标信息");
+var live = Request.Parse(Login(false, true));
+Check(live.Prepare((_, _) => null, (_, _) => null) == null, "取消授权后不应发送请求");
+var transient = ("演示用户", " 单次测试#1 ");
+var liveLine = live.Prepare((_, _) => null, (ip, port) =>
+{
+    Check(ip == "192.0.2.11" && port == 443, "原生授权窗口的目标与选定设备不匹配");
+    return transient;
+});
+var submitted = JsonNode.Parse(liveLine!)!["payload"]!;
+Check(!liveLine!.Contains('\n') && submitted["username"]!.GetValue<string>() == transient.Item1 &&
+      submitted["password"]!.GetValue<string>() == transient.Item2, "一次性凭据必须原样发送至引擎");
+Check(!live.Payload.ContainsKey("username") && !live.Payload.ContainsKey("password"),
+    "不得把凭据写回界面请求");
+foreach (var pair in new[] { ("", "abc"), (" ", "abc"), ("name", ""), ("abc\n", "abc"),
+    ("name", "abc\t"), (new string('u',129), "abc"), ("name", new string('p',257)) })
+{
+    try { live.Prepare((_, _) => null, (_, _) => pair); }
+    catch (InvalidDataException) { continue; }
+    throw new Exception("接受了无效的授权输入");
+}
+
+foreach (var (field, value) in new (string, JsonNode?)[]
+{
+    ("username", "not-from-native"), ("password", "dummy"), ("ids", new JsonArray(1, 2)),
+    ("path", "file.csv"), ("device", null), ("device", -1), ("device", true),
+    ("project", 0), ("project", "2"), ("port", 0), ("port", 65536), ("port", "443"),
+    ("https", false), ("confirmed", false), ("confirmed", 1), ("demo", "false"),
+    ("ip", "0.0.0.0"), ("ip", "127.0.0.1"), ("ip", "224.0.0.1"), ("ip", "255.255.255.255"),
+    ("ip", "127.1"), ("ip", "2001:db8::1"), ("ip", "192.0.2.1/path"), ("ip", "host.example")
+})
+{
+    var bad = JsonNode.Parse(Login(false, true))!;
+    bad["payload"]![field] = value;
+    try
+    {
+        Request.Parse(bad.ToJsonString()).Prepare((_, _) => null,
+            (_, _) => throw new Exception("无效请求不应显示原生窗口"));
+    }
+    catch (InvalidDataException) { continue; }
+    throw new Exception($"错误地接受了授权字段 {field}");
+}
 Console.WriteLine("Bridge checks passed.");
 
 if (args.Length == 1)
@@ -66,6 +115,25 @@ if (args.Length == 1)
         Check(reply["id"]!.GetValue<int>() == 8 && reply["ok"]!.GetValue<bool>(), "消息管道未返回成功响应");
         Check(reply["data"]!["demo"]!.GetValue<bool>() && reply["data"]!["devices"]!.AsArray().Count == 100,
             "演示模式或设备数量错误");
+
+        var initial = reply["data"]!["devices"]![0]!;
+        var demoLogin = Request.Parse(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            id = 11, action = "login",
+            payload = new {
+                project = reply["data"]!["project"], device = initial["id"], ip = initial["ip"],
+                port = initial["port"], https = initial["https"], demo = true, confirmed = true
+            }
+        }));
+        await engine.StandardInput.WriteLineAsync(demoLogin.Prepare((_, _) => null));
+        var checkedDevice = await engine.StandardOutput.ReadLineAsync().WaitAsync(TimeSpan.FromSeconds(15));
+        var observed = JsonNode.Parse(checkedDevice ?? throw new EndOfStreamException())!;
+        Check(observed["id"]!.GetValue<int>() == 11 && observed["ok"]!.GetValue<bool>(),
+            "模拟登录读取失败");
+        var first = observed["data"]!["devices"]![0]!;
+        Check(first["status"]!.GetValue<string>() == "online" &&
+              first["detail"]!.GetValue<string>() != initial["detail"]!.GetValue<string>(),
+            "模拟登录读取未更新首台设备");
 
         // 经真实管道导入千行，检查大于单个管道缓冲区的 UTF-8 数据是否完整。
         var batch = Enumerable.Range(0, 1000).Select(i => new

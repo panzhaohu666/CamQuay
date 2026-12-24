@@ -62,7 +62,7 @@ try {
     & $pythonExe -m PyInstaller @options
     Assert-CamQuayExit 'PyInstaller'
     Copy-Item -LiteralPath (Join-Path $work 'engine-dist\CamQuayCore') -Destination (Join-Path $stage 'engine') -Recurse
-    Copy-Item -LiteralPath 'README.md', 'LICENSE', 'SECURITY.md' -Destination $stage
+    Copy-Item -LiteralPath 'README.md', 'CHANGELOG.md', 'LICENSE', 'SECURITY.md' -Destination $stage
     & $pythonExe .\tools\notices.py $stage
     Assert-CamQuayExit '第三方许可收集'
 

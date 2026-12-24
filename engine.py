@@ -155,6 +155,44 @@ class Engine:
                     )
         self.db.record(self.project, results)
 
+    def _login(self, p):
+        required = {"project", "device", "ip", "port", "https", "demo", "confirmed"}
+        if not self.demo:
+            required.update(("username", "password"))
+        if (
+            not isinstance(p, dict)
+            or set(p) != required
+            or p["confirmed"] is not True
+            or p["demo"] is not self.demo
+            or type(p["project"]) is not int
+            or p["project"] != self.project
+        ):
+            raise ValueError("授权目标与当前项目不一致，请重新确认")
+        row = self._selection([p["device"]])[0]
+        if any(
+            type(p[k]) is not type(row[k]) or p[k] != row[k]
+            for k in ("ip", "port", "https")
+        ):
+            raise ValueError("连接参数已改变，请重新核对设备地址和端口")
+        if self.demo:
+            result = dict(
+                id=row["id"],
+                status="online",
+                detail="模拟登录读取成功 · 未连接现场设备",
+                model=row["model"] or "CQ-B420",
+                firmware=row["firmware"] or "V2.0.3",
+                serial=row["serial"] or f"DEMO-{row['id']:06}",
+            )
+        else:
+            if not row["https"]:
+                raise ValueError("登录读取仅支持 HTTPS，请先核对设备服务设置")
+            if not isinstance(p["username"], str) or not isinstance(p["password"], str):
+                raise ValueError("请输入单次授权的账号和密码")
+            result = onvif.read_device(
+                row, username=p["username"], password=p["password"]
+            )
+        self.db.record(self.project, [result])
+
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
         if action == "state":
@@ -172,6 +210,8 @@ class Engine:
             self.project = db.create_project(p["name"])
             if not self.demo:
                 self.local_project = self.project
+        elif action == "login":
+            self._login(p)
         elif action == "history":
             return db.history(project)
         elif action == "save":
@@ -221,6 +261,18 @@ def serve(app, source, output):
         try:
             msg = json.loads(line)
             key = msg["id"]
+            if msg.get("action") == "login":
+                # Never echo an exception containing device-supplied or credential text.
+                try:
+                    data = app.handle("login", msg["payload"])
+                except ValueError:
+                    send(
+                        ok=False,
+                        error="单次授权请求无效，请核对项目、设备连接参数及账号输入",
+                    )
+                else:
+                    send(ok=True, data=data)
+                continue
             data = app.handle(
                 msg["action"], msg["payload"], lambda event: send(progress=event)
             )
@@ -234,6 +286,9 @@ def serve(app, source, output):
                 ok=False,
                 error=f"系统操作失败，请检查文件、网络或目录权限（{type(exc).__name__}）",
             )
+        finally:
+            # Drop references before blocking on the next input line.
+            line = msg = None
 
 
 if __name__ == "__main__":

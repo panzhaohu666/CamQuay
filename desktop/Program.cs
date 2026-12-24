@@ -142,7 +142,7 @@ internal sealed class MainWindow : Form
         try
         {
             request = Request.Parse(message);
-            var line = request.Prepare(ChooseFile);
+            var line = request.Prepare(ChooseFile, PromptLogin);
             if (line is null)
             {
                 Reply(new { id = request.Id, ok = true, data = (object?)null });
@@ -153,7 +153,11 @@ internal sealed class MainWindow : Form
             {
                 if (!stopping) await engine!.StandardInput.WriteLineAsync(line);
             }
-            finally { input.Release(); }
+            finally
+            {
+                line = null;
+                input.Release();
+            }
         }
         catch (InvalidDataException ex) when (request != null)
         {
@@ -161,7 +165,7 @@ internal sealed class MainWindow : Form
         }
         catch (Exception ex)
         {
-            Failure($"请求失败。{ex.Message}");
+            Failure(request?.Action == "login" ? "授权读取中断，请重新启动 CamQuay。" : $"请求失败。{ex.Message}");
         }
     }
 
@@ -186,25 +190,48 @@ internal sealed class MainWindow : Form
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
     }
 
+    private (string Username, string Password)? PromptLogin(string ip, int port)
+    {
+        if (smoke || stopping) return null;
+        using var dialog = new LoginDialog(ip, port);
+        return dialog.Prompt(this);
+    }
+
     private async Task CaptureDemo()
     {
         var timer = Stopwatch.StartNew();
-        while (!stopping && timer.Elapsed.TotalSeconds < 40)
+        async Task WaitFor(string expression, string description)
         {
-            await Task.Delay(200);
-            if (stopping) return;
-            var ready = await view.CoreWebView2.ExecuteScriptAsync(
-                """!!document.querySelector('[data-ready="true"]')""");
-            if (ready != "true") continue;
-            await Task.Delay(350);
-            using (var png = File.Create("CamQuay-preview.png"))
-                await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, png);
-            File.WriteAllText("smoke.txt", "OK: demo ready");
-            ExitCode = 0;
-            Close();
-            return;
+            do
+            {
+                await Task.Delay(150);
+                if (stopping) throw new OperationCanceledException();
+                if (await view.CoreWebView2.ExecuteScriptAsync(expression) == "true") return;
+            }
+            while (timer.Elapsed.TotalSeconds < 45);
+            throw new TimeoutException($"等待{description}超时。");
         }
-        Failure("等待演示数据加载超时。");
+
+        async Task Capture(string file)
+        {
+            await Task.Delay(350);
+            using var png = File.Open(file, FileMode.CreateNew, FileAccess.Write);
+            await view.CoreWebView2.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, png);
+        }
+
+        await WaitFor("""!!document.querySelector('[data-ready="true"] button[data-login]')""", "演示台账");
+        await Capture("CamQuay-inventory.png");
+        await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('button[data-login]').click()");
+        await WaitFor("!!document.querySelector('dialog[open] [data-login-dialog]')", "演示登录预览");
+        await Capture("CamQuay-preview.png");
+        // 只点击明确标记为模拟操作的按钮，不调用原生账号窗口。
+        await view.CoreWebView2.ExecuteScriptAsync(
+            "document.querySelector('dialog[open] button[data-login-confirm][data-simulate]')?.click()");
+        await WaitFor("""!!document.querySelector('dialog[open] [data-login-result][data-status="online"]')""",
+            "演示登录读取成功");
+        File.WriteAllText("smoke.txt", "OK: demo inventory, login preview and simulated read");
+        ExitCode = 0;
+        Close();
     }
 
     private void Failure(string message)

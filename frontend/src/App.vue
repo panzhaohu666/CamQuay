@@ -19,6 +19,7 @@ import {
   FolderInput,
   Trash2,
   PencilLine,
+  KeyRound,
   Play,
   FlaskConical,
   CircleCheck,
@@ -34,6 +35,7 @@ import {
   Check,
 } from 'lucide-vue-next'
 import Logo from './Logo.vue'
+import LoginPreview from './LoginPreview.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -54,6 +56,8 @@ const {
   size,
   field,
   edit,
+  loginDevice,
+  loginDone,
   incoming,
   found,
   tasks,
@@ -78,6 +82,7 @@ const {
   togglePage,
   show,
   editor,
+  previewLogin,
   navigate,
   mutate,
   accept,
@@ -108,6 +113,7 @@ const dialogName = computed(
   () =>
     ({
       edit: edit.value.id ? '设备详情' : '添加设备',
+      login: loginDone.value ? '读取结果' : '登录读取设备信息',
       group: '批量分组',
       project: '新建项目',
       demo: data.value.demo ? '退出演示模式' : '进入演示模式',
@@ -125,6 +131,7 @@ const actionLabel = computed(
   () =>
     ({
       edit: '保存设备',
+      login: data.value.demo ? '模拟读取' : loginDevice.value?.https ? '继续输入账号' : '编辑连接',
       group: '保存分组',
       project: '创建项目',
       remove: '确认移除',
@@ -172,7 +179,7 @@ onMounted(() => mutate('state'))
         <ShieldCheck /> 只读检查
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
-      <button @click="show('help')"><CircleHelp />使用说明 <small class="right">v0.1.0</small></button>
+      <button @click="show('help')"><CircleHelp />使用说明 <small class="right">v0.2.0</small></button>
     </aside>
     <section class="body">
       <header>
@@ -314,8 +321,25 @@ onMounted(() => mutate('state'))
                     <td class="time checked" :title="d.checked">
                       {{ d.checked ? d.checked.slice(5, 16) : '—' }}
                     </td>
-                    <td>
-                      <button class="link" @click="editor(d)"><PencilLine />详情</button>
+                    <td @dblclick.stop>
+                      <div class="row operations">
+                        <button
+                          class="link"
+                          data-login
+                          :aria-label="'登录读取 ' + d.name"
+                          @click="previewLogin(d)"
+                        >
+                          <KeyRound />登录读取
+                        </button>
+                        <button
+                          class="icon"
+                          title="编辑设备详情"
+                          :aria-label="'编辑 ' + d.name"
+                          @click="editor(d)"
+                        >
+                          <PencilLine />
+                        </button>
+                      </div>
                     </td>
                   </tr>
                 </tbody>
@@ -443,7 +467,7 @@ onMounted(() => mutate('state'))
           <div v-else class="empty">
             <History />
             <h2>暂无检查记录</h2>
-            <p>在台账中勾选设备后，点击「检查所选」。</p>
+            <p>选择单台设备「登录读取」，或勾选多台设备后点击「检查所选」。</p>
             <button @click="navigate('inventory')">前往设备台账</button>
           </div>
         </div>
@@ -487,6 +511,12 @@ onMounted(() => mutate('state'))
           <button type="button" :disabled="!!busy" class="icon" @click="show('')"><X /></button>
         </div>
         <div class="content">
+          <LoginPreview
+            v-if="modal === 'login' && loginDevice"
+            :device="loginDevice"
+            :done="loginDone"
+            :demo="data.demo"
+          />
           <template v-if="modal === 'edit'">
             <div class="grid">
               <label
@@ -591,11 +621,14 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.1.0 · MIT</small>
+              <small>v0.2.0 · MIT</small>
             </div>
             <p>
-              新建项目后，可手动添加或按模板导入设备。只读检查支持无需登录即可读取设备信息的 ONVIF
-              服务，不会尝试密码。
+              手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF 设备信息。
+            </p>
+            <p>
+              需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备
+              IP。账号和密码仅在 Windows 对话框输入，用于本次 WS-Security 只读请求。
             </p>
             <p>
               在线表示最近一次成功获取型号。离线表示连接失败，异常包括权限不足、证书或格式错误。勾选范围会跨页保留，更改筛选条件会清空勾选。
@@ -622,10 +655,20 @@ onMounted(() => mutate('state'))
           </datalist>
           <div v-if="error" class="warn"><CircleAlert />{{ error }}</div>
         </div>
-        <div v-if="actionLabel" class="actions">
+        <div v-if="loginDone" class="actions">
+          <button type="button" @click="navigate('history')"><History />查看检查记录</button>
+          <button type="button" class="primary" @click="show('')">完成</button>
+        </div>
+        <div v-else-if="actionLabel" class="actions">
           <button type="button" :disabled="!!busy" @click="show('')">取消</button>
-          <button :disabled="!!busy" :class="modal === 'remove' ? 'destructive' : 'primary'">
+          <button
+            :data-login-confirm="modal === 'login' && (data.demo || loginDevice?.https) ? '' : undefined"
+            :data-simulate="modal === 'login' && data.demo ? '' : undefined"
+            :disabled="!!busy"
+            :class="modal === 'remove' ? 'destructive' : 'primary'"
+          >
             {{ actionLabel }}
+            <ArrowRight v-if="modal === 'login'" />
           </button>
         </div>
       </form>

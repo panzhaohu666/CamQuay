@@ -532,7 +532,25 @@ th button svg {
   width: 15%;
 }
 .op {
-  width: 85px;
+  width: 136px;
+}
+.operations {
+  gap: 7px;
+}
+.operations .icon {
+  color: #58708d;
+  width: 28px;
+  height: 28px;
+}
+.operations .icon svg {
+  width: 15px;
+}
+.operations .link {
+  height: 31px;
+}
+.operations .link:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 .device {
   max-width: 100%;
@@ -700,6 +718,22 @@ footer select {
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+.task table {
+  table-layout: fixed;
+}
+.task th:nth-child(1) {
+  width: 21%;
+}
+.task th:nth-child(2) {
+  width: 134px;
+}
+.task th:nth-child(3) {
+  width: 96px;
+}
+.task td {
+  line-height: 1.65;
+  padding-block: 10px;
 }
 .summary {
   display: flex;
@@ -888,7 +922,21 @@ code {
     width: 37px;
   }
   .op {
-    width: 70px;
+    width: 122px;
+  }
+  .timeline {
+    width: 206px;
+    padding: 8px;
+  }
+  .timeline button {
+    font-size: 13px;
+    padding-inline: 8px;
+  }
+  .task {
+    padding: 16px;
+  }
+  .task th:nth-child(3) {
+    width: 82px;
   }
   .tools {
     padding: 12px;

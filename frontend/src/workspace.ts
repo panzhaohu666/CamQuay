@@ -12,6 +12,7 @@ import {
 export type Page = 'inventory' | 'plan' | 'history' | 'report'
 type Dialog =
   | 'edit'
+  | 'login'
   | 'group'
   | 'project'
   | 'demo'
@@ -47,6 +48,8 @@ export function workspace() {
     edit = ref<Partial<Device>>({}),
     incoming = ref<Partial<Device>[]>([]),
     found = ref<Hint[]>([])
+  const loginDevice = ref<Device>()
+  const loginDone = ref(false)
   const tasks = ref<Task[]>([]),
     taskIndex = ref(0),
     start = ref('192.168.1.101'),
@@ -109,7 +112,40 @@ export function workspace() {
   function show(d: Dialog) {
     error.value = ''
     field.value = ''
+    loginDevice.value = undefined
+    loginDone.value = false
     modal.value = d
+  }
+  function previewLogin(row: Device) {
+    show('login')
+    loginDevice.value = row
+  }
+  function readOne() {
+    const row = loginDevice.value
+    if (!row || loginDone.value || busy.value) return
+    const { project, demo } = data.value
+    if (!demo && !row.https) return editor(row)
+    return run(demo ? '模拟读取设备信息' : '等待授权并读取设备信息', async () => {
+      const result = await ask<Snapshot | null>('login', {
+        project,
+        device: row.id,
+        ip: row.ip,
+        port: row.port,
+        https: row.https,
+        demo,
+        confirmed: true,
+      })
+      if (!result) return
+      const updated = result.devices.find((d) => d.id === row.id)
+      if (result.project !== project || result.demo !== demo || !updated)
+        throw new Error('设备清单已变化，请重新选择设备。')
+      data.value = result
+      loginDevice.value = updated
+      loginDone.value = true
+      // A changed status or model can move the device outside the current filter.
+      ids.value = selected.value.map((d) => d.id)
+      index.value = Math.min(index.value, pages.value)
+    })
   }
   function editor(row?: Partial<Device>) {
     edit.value = { port: 80, https: false, name: '', group: zone.value, ip: '', ...row }
@@ -135,7 +171,7 @@ export function workspace() {
   }
   function navigate(dest: Page) {
     page.value = dest
-    error.value = ''
+    show('')
     if (dest === 'history') void run('读取检查记录', loadHistory)
   }
   async function mutate(action: string, payload: object = {}, message = '') {
@@ -155,6 +191,8 @@ export function workspace() {
     switch (modal.value) {
       case 'edit':
         return mutate('save', { rows: [edit.value] }, '设备台账已更新')
+      case 'login':
+        return readOne()
       case 'project':
         return mutate('project', { name: field.value }, '已创建项目')
       case 'demo':
@@ -221,6 +259,8 @@ export function workspace() {
     size,
     field,
     edit,
+    loginDevice,
+    loginDone,
     incoming,
     found,
     tasks,
@@ -245,6 +285,7 @@ export function workspace() {
     togglePage,
     show,
     editor,
+    previewLogin,
     navigate,
     mutate,
     accept,

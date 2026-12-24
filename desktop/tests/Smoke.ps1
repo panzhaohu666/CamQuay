@@ -11,7 +11,8 @@ if (-not (Test-Path -LiteralPath $OutputDir)) {
 $out = (Resolve-Path -LiteralPath $OutputDir).Path
 $status = Join-Path $out 'smoke.txt'
 $preview = Join-Path $out 'CamQuay-preview.png'
-if ((Test-Path -LiteralPath $status) -or (Test-Path -LiteralPath $preview)) {
+$inventory = Join-Path $out 'CamQuay-inventory.png'
+if ((Test-Path -LiteralPath $status) -or (Test-Path -LiteralPath $preview) -or (Test-Path -LiteralPath $inventory)) {
     throw 'Choose a new output directory for this test.'
 }
 $process = Start-Process -FilePath $app -WorkingDirectory $out -ArgumentList '--smoke-test' -WindowStyle Hidden -PassThru
@@ -22,5 +23,7 @@ if (-not $process.WaitForExit(65000)) {
 if (-not (Test-Path -LiteralPath $status)) { throw "Missing smoke result, exit $($process.ExitCode)" }
 $result = Get-Content -LiteralPath $status -Raw -Encoding UTF8
 if ($process.ExitCode -ne 0 -or -not $result.StartsWith('OK')) { throw $result }
-if ((Get-Item -LiteralPath $preview).Length -lt 4096) { throw 'Missing or empty preview.' }
+foreach ($image in $preview, $inventory) {
+    if ((Get-Item -LiteralPath $image).Length -lt 4096) { throw "Missing or empty preview: $image" }
+}
 Write-Output "$result ($preview)"

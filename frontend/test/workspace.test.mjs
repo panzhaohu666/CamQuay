@@ -4,6 +4,7 @@ import { nextTick } from 'vue'
 
 // Stand in for the native WebView2 message transport only.
 const replies = []
+const requests = []
 let receive
 globalThis.window = {
   chrome: {
@@ -11,7 +12,8 @@ globalThis.window = {
       addEventListener(_, listener) {
         receive = listener
       },
-      postMessage({ id }) {
+      postMessage({ id, action, payload }) {
+        requests.push({ action, payload })
         const reply = replies.shift()
         queueMicrotask(() => receive({ data: { id, ...reply } }))
       },
@@ -54,4 +56,121 @@ test('分页保留勾选，切换筛选后清除勾选并重算报告范围', as
   assert.equal(ui.index.value, 1)
   assert.equal(ui.selected.value.length, 0)
   assert.equal(ui.reportRows.value.length, 1)
+})
+
+function inventory({ demo = false, https = true } = {}) {
+  const row = {
+    id: 7,
+    name: '园区入口',
+    ip: '192.0.2.7',
+    port: https ? 8443 : 80,
+    https,
+    model: 'CQ-300',
+    serial: 'DEMO-7',
+    firmware: '3.0',
+    group: '东区',
+    status: 'unknown',
+    detail: '',
+    checked: '',
+  }
+  return {
+    project: 4,
+    projects: [{ id: 4, name: '示例' }],
+    demo,
+    devices: [row, { ...row, name: '门厅', id: 8, ip: '192.0.2.8' }],
+  }
+}
+
+test('登录读取只传递核对过的单台地址，刷新结果时保留其他勾选和筛选', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.zone.value = '东区'
+  await nextTick()
+  ui.ids.value = [8]
+  ui.previewLogin(ui.data.value.devices[0])
+  assert.equal(ui.modal.value, 'login')
+  const next = inventory()
+  Object.assign(next.devices[0], { status: 'online', model: 'CQ-500', checked: '2026-12-24 12:00:00' })
+  replies.push({ ok: true, data: next })
+  await ui.accept()
+  assert.deepEqual(requests.at(-1), {
+    action: 'login',
+    payload: {
+      project: 4,
+      device: 7,
+      ip: '192.0.2.7',
+      port: 8443,
+      https: true,
+      demo: false,
+      confirmed: true,
+    },
+  })
+  assert.equal(ui.loginDevice.value.model, 'CQ-500')
+  assert.equal(ui.loginDone.value, true)
+  assert.deepEqual(ui.ids.value, [8])
+  assert.equal(ui.zone.value, '东区')
+  const count = requests.length
+  await ui.accept()
+  assert.equal(requests.length, count)
+})
+test('HTTP 正式设备只引导编辑，保持原始协议和端口', async () => {
+  const ui = workspace()
+  ui.data.value = inventory({ https: false })
+  const count = requests.length
+  ui.previewLogin(ui.data.value.devices[0])
+  await ui.accept()
+  assert.equal(requests.length, count)
+  assert.equal(ui.modal.value, 'edit')
+  assert.equal(ui.edit.value.https, false)
+  assert.equal(ui.edit.value.port, 80)
+})
+test('原生窗口取消不覆盖设备、不生成读取结果，切换项目清空预览', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.previewLogin(ui.data.value.devices[0])
+  replies.push({ ok: true, data: null })
+  await ui.accept()
+  assert.deepEqual(ui.data.value, inventory())
+  assert.equal(ui.loginDone.value, false)
+  assert.equal(ui.busy.value, '')
+  replies.push({ ok: true, data: { ...inventory(), project: 9, devices: [] } })
+  await ui.mutate('state', { project: 9 })
+  assert.equal(ui.modal.value, '')
+  assert.equal(ui.loginDevice.value, undefined)
+})
+test('演示模式模拟读取时带有演示标记，返回诊断消息可查看', async () => {
+  const ui = workspace()
+  ui.data.value = inventory({ demo: true, https: false })
+  ui.previewLogin(ui.data.value.devices[0])
+  const next = inventory({ demo: true, https: false })
+  Object.assign(next.devices[0], { status: 'error', detail: '模拟诊断' })
+  replies.push({ ok: true, data: next })
+  await ui.accept()
+  assert.equal(requests.at(-1).payload.demo, true)
+  assert.equal(ui.loginDone.value, true)
+  assert.equal(ui.loginDevice.value.detail, '模拟诊断')
+  replies.push({ ok: true, data: [{ id: 12, time: '刚刚', results: next.devices }] })
+  ui.navigate('history')
+  await settle()
+  assert.equal(ui.modal.value, '')
+  assert.equal(ui.loginDevice.value, undefined)
+  assert.equal(ui.tasks.value[0].id, 12)
+})
+test('状态变化后仍显示读取结果，空白尾页退回有效页', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.status.value = 'unknown'
+  ui.size.value = 1
+  await nextTick()
+  ui.index.value = 2
+  ui.ids.value = [7, 8]
+  ui.previewLogin(ui.visible.value[0])
+  const next = inventory()
+  Object.assign(next.devices[1], { status: 'offline', detail: '设备超时' })
+  replies.push({ ok: true, data: next })
+  await ui.accept()
+  assert.equal(ui.loginDevice.value.id, 8)
+  assert.equal(ui.loginDevice.value.detail, '设备超时')
+  assert.equal(ui.index.value, 1)
+  assert.deepEqual(ui.ids.value, [7])
 })
