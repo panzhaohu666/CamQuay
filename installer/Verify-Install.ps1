@@ -168,17 +168,26 @@ if ($badLinks.Count -eq 0) {
         $lnk = Join-Path $menu "$menuName$mode.lnk"
         $start = [Diagnostics.ProcessStartInfo]::new($lnk)
         $start.UseShellExecute = $true
-        $process = [Diagnostics.Process]::Start($start)
-        if (!$process -or $process.Path -ne $exe) { throw "Unexpected shortcut process [$mode]" }
+        $existing = @(Get-Process -Name CamQuay -ErrorAction SilentlyContinue)
+        if ($existing.Count) { throw "CamQuay still running before launch [$mode]" }
+        $launched = [Diagnostics.Process]::Start($start)
+        if ($launched) { Write-Host "Shell returned PID $($launched.Id)"; $launched.Dispose() }
         $diagnose = $mode -eq ' · 诊断'
         $expectedTitle = if ($diagnose) { 'CamQuay 镜港 · 运行自检' } else { 'CamQuay 镜港 · 安防交付助手' }
+        $process = $null
         for ($n=0; $n -lt 60; $n++) {
-            $process.Refresh()
-            if ($process.HasExited) { throw 'Unexpected app exit' }
-            if ($process.MainWindowTitle -eq $expectedTitle) { break }
+            $apps = @(Get-Process -Name CamQuay -ErrorAction SilentlyContinue)
+            if ($apps.Count -gt 1) { throw "Unexpected number of app instances" }
+            if ($apps.Count -eq 1 -and $apps[0].MainWindowTitle -eq $expectedTitle) {
+                $process = $apps[0]
+                break
+            }
             Start-Sleep -Milliseconds 500
         }
-        if ($process.MainWindowTitle -ne $expectedTitle) { throw "Missing main window [$mode]" }
+        if (!$process) { throw "Missing main window [$mode]" }
+        $hostProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id) AND Name='CamQuay.exe'"
+        Write-Host "Window ready: [$($process.MainWindowTitle)] PID $($process.Id) File [$($hostProcess.ExecutablePath)]"
+        if ($hostProcess.ExecutablePath -ne $exe) { throw "Unexpected executable [$mode]" }
         if ($diagnose) {
             Start-Sleep -Seconds 12
         } else {
