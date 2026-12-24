@@ -1,6 +1,7 @@
 import { computed, ref, watch } from 'vue'
 import { ask } from './bridge.ts'
 import { useMonitor } from './monitor.ts'
+import { useNetwork } from './network.ts'
 import {
   filterRows,
   selectedRows,
@@ -34,7 +35,6 @@ type Dialog =
   | ''
 type RecordRow = Pick<Device, 'id' | 'name' | 'ip' | 'detail' | 'status'>
 type Task = { id: number; time: string; results: RecordRow[] }
-type Proposal = { id: number; name: string; ip: string; next: string; conflict: string }
 export const labels = { online: '在线', offline: '离线', error: '异常', unknown: '未检查' }
 export function workspace() {
   const data = ref<Snapshot>({ demo: false, project: 1, projects: [], devices: [] })
@@ -61,11 +61,8 @@ export function workspace() {
   const loginDevice = ref<Device>()
   const loginDone = ref(false)
   const tasks = ref<Task[]>([]),
-    taskIndex = ref(0),
-    start = ref('192.168.1.101'),
-    prefix = ref(24)
-  const proposal = ref<Proposal[]>([]),
-    progress = ref({ done: 0, total: 0, name: '' })
+    taskIndex = ref(0)
+  const progress = ref({ done: 0, total: 0, name: '' })
   const projectName = computed(
     () => data.value.projects.find((p) => p.id === data.value.project)?.name || '',
   )
@@ -115,11 +112,22 @@ export function workspace() {
     applyResults,
     ask,
   )
+  const network = useNetwork(
+    data,
+    selected,
+    computed(() => page.value === 'plan'),
+    computed(() => monitor.active || monitor.running),
+    ask,
+    applyResults,
+  )
   const locked = computed(
-    () => configuring.value || discovering.value || monitor.running || !!busy.value,
+    () => network.busy || configuring.value || discovering.value || monitor.running || !!busy.value,
   )
   function canNavigate(dest: Page) {
-    return !locked.value || (!configuring.value && monitor.running && dest === 'monitor')
+    return (
+      !locked.value ||
+      (!network.busy && !configuring.value && monitor.running && dest === 'monitor')
+    )
   }
   watch(
     () => monitor.rounds,
@@ -159,14 +167,12 @@ export function workspace() {
     status.value = ''
     ids.value = []
     index.value = 1
-    proposal.value = []
   }
   watch([query, zone, status], () => {
     index.value = 1
     ids.value = []
   })
   watch([size, order, direction], () => (index.value = 1))
-  watch([ids, start, prefix, order, direction], () => (proposal.value = []), { deep: true })
   function sort(key: Order) {
     direction.value = order.value === key ? -direction.value : 1
     order.value = key
@@ -178,7 +184,7 @@ export function workspace() {
     ids.value = [...set]
   }
   function show(d: Dialog) {
-    if (configuring.value) return
+    if (network.busy || configuring.value) return
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -318,15 +324,6 @@ export function workspace() {
       }
     })
   }
-  function plan() {
-    return run('检查地址冲突', async () => {
-      proposal.value = await ask<Proposal[]>('plan', {
-        ids: selected.value.map((r) => r.id),
-        start: start.value,
-        prefix: prefix.value,
-      })
-    })
-  }
   return {
     data,
     page,
@@ -359,9 +356,7 @@ export function workspace() {
     canRegroup,
     tasks,
     taskIndex,
-    start,
-    prefix,
-    proposal,
+    network,
     progress,
     projectName,
     groups,
@@ -385,6 +380,5 @@ export function workspace() {
     accept,
     loadFile,
     output,
-    plan,
   }
 }

@@ -257,3 +257,224 @@ test('后台刷新保留筛选和固定名单，移除不再匹配的勾选，�
   assert.equal(requests.length, n)
   assert.equal(ui.monitor.active, true)
 })
+
+const ticket = '1234567890abcdef1234567890abcdef'
+function networkFixture(t, options = { demo: true }) {
+  const ui = workspace()
+  ui.data.value = inventory(options)
+  ui.ids.value = [7]
+  ui.navigate('plan')
+  const net = ui.network
+  assert.ok(net, '网络配置工作区已连接')
+  t.after(() => {
+    ui.monitor.reset()
+    ui.page.value = 'inventory'
+  })
+  const first = { id: 7, name: '园区入口', ip: '192.0.2.7', next: '192.0.2.150', conflict: '' }
+  const ready = { status: 'ready', before: first.ip, after: first.next, ticket, detail: '预检成功' }
+  const snapshot = inventory(options)
+  snapshot.devices[0].ip = first.next
+  const verified = {
+    status: 'verified',
+    before: first.ip,
+    after: first.next,
+    detail: '已验证',
+    snapshot,
+  }
+  async function preview(rows = [first]) {
+    replies.push({ ok: true, data: rows })
+    await net.plan()
+  }
+  async function inspect() {
+    replies.push({ ok: true, data: ready })
+    await net.inspect()
+  }
+  return { ui, net, preview, inspect, first, ready, verified }
+}
+test('网络配置保留按台账顺序连续规划，无预览或多选时无法预检', async (t) => {
+  const { ui, net, preview, first } = networkFixture(t)
+  assert.equal(net.start, '192.0.2.150')
+  assert.equal(net.prefix, 24)
+  assert.equal(net.canInspect, false)
+  ui.ids.value = [8, 7]
+  const n = requests.length
+  await preview([
+    first,
+    { ...first, id: 8, name: '门厅', ip: '192.0.2.8', next: '192.0.2.151', conflict: '占用' },
+  ])
+  await net.inspect()
+  assert.deepEqual(requests.slice(n), [
+    { action: 'plan', payload: { ids: [7, 8], start: '192.0.2.150', prefix: 24 } },
+  ])
+  assert.equal(net.proposal[1].conflict, '占用')
+  assert.equal(net.canInspect, false)
+})
+test('单台预检绑定完整地址，确认与写入期间锁定导航，验证通过后才采用新台账', async (t) => {
+  const { ui, net, preview, inspect, verified } = networkFixture(t)
+  await preview()
+  const payload = {
+    project: 4,
+    device: 7,
+    ip: '192.0.2.7',
+    port: 8443,
+    https: true,
+    demo: true,
+    confirmed: true,
+    next: '192.0.2.150',
+    prefix: 24,
+  }
+  const pending = inspect()
+  assert.equal(ui.locked.value, true)
+  ui.navigate('inventory')
+  assert.equal(ui.page.value, 'plan')
+  await pending
+  assert.deepEqual(requests.at(-1), { action: 'networkInspect', payload })
+  assert.equal(ui.data.value.devices[0].ip, '192.0.2.7')
+  await net.confirm()
+  assert.equal(requests.at(-1).action, 'networkInspect')
+  net.review()
+  assert.equal(ui.locked.value, true)
+  net.cancel()
+  assert.equal(ui.locked.value, false)
+  net.review()
+  replies.push({ ok: true, data: verified })
+  const write = net.confirm()
+  assert.equal(ui.locked.value, true)
+  await write
+  await nextTick()
+  assert.deepEqual(requests.at(-1), {
+    action: 'networkApply',
+    payload: { ...payload, ticket, reserved: true },
+  })
+  assert.equal(ui.data.value.devices[0].ip, '192.0.2.150')
+  assert.equal(net.result.status, 'verified')
+  assert.equal(net.result.before, '192.0.2.7')
+  assert.equal(net.result.after, '192.0.2.150')
+  assert.equal(ui.locked.value, false)
+  assert.equal(net.canApply, false)
+})
+test('正式预检要求 HTTPS 与授权，写入前需另行确认新地址已预留', async (t) => {
+  const { ui, net, preview, inspect, verified } = networkFixture(t, { demo: false, https: false })
+  net.start = '192.0.2.150'
+  await preview()
+  net.authorized = true
+  assert.equal(net.canInspect, false)
+  ui.data.value.devices[0].https = true
+  await preview()
+  assert.equal(net.canInspect, false)
+  net.authorized = true
+  await inspect()
+  net.review()
+  await net.confirm()
+  assert.equal(requests.at(-1).action, 'networkInspect')
+  net.reserved = true
+  verified.snapshot.devices[0].https = true
+  replies.push({ ok: true, data: verified })
+  await net.confirm()
+  assert.equal(requests.at(-1).action, 'networkApply')
+})
+test('拒绝台账冲突、原地址、跨子网、网络/广播和非法主机地址；监测期间不能预检', async (t) => {
+  const { ui, net, preview, first } = networkFixture(t)
+  for (const next of [
+    '192.0.2.7',
+    '192.0.2.8',
+    '192.0.3.1',
+    '192.0.2.0',
+    '192.0.2.255',
+    '192.0.2.01',
+    '192.0.2.999',
+  ]) {
+    net.start = next
+    await preview([{ ...first, next }])
+    assert.equal(net.canInspect, false, next)
+  }
+  net.start = first.next
+  await preview([{ ...first, conflict: '已占用' }])
+  assert.equal(net.canInspect, false)
+  ui.monitor.active = true
+  await preview()
+  assert.equal(net.canInspect, false)
+  ui.monitor.active = false
+  await preview()
+  assert.equal(net.canInspect, true)
+})
+test('地址、前缀、勾选或项目变化以及离开页面均使原确认失效', async (t) => {
+  for (const change of [
+    ({ net }) => (net.start = '192.0.2.152'),
+    ({ net }) => (net.prefix = 23),
+    ({ ui }) => (ui.ids.value = [8]),
+    ({ ui }) => ui.data.value.project++,
+    ({ ui }) => ui.data.value.devices[0].port++,
+    ({ ui }) => (ui.data.value.demo = false),
+    ({ ui }) => {
+      ui.navigate('inventory')
+      ui.navigate('plan')
+    },
+  ]) {
+    const f = networkFixture(t)
+    await f.preview()
+    await f.inspect()
+    change(f)
+    f.net.review()
+    await f.net.confirm()
+    assert.equal(f.net.canApply, false)
+    assert.equal(requests.at(-1).action, 'networkInspect')
+  }
+})
+test('同一子网的链路本地地址也不允许预检，原址和新址分别校验', async (t) => {
+  const { ui, net, preview, first } = networkFixture(t)
+  net.prefix = 8
+  for (const [ip, next] of [
+    ['169.254.2.7', '169.253.2.8'],
+    ['169.253.2.7', '169.254.2.8'],
+  ]) {
+    ui.data.value.devices[0].ip = ip
+    net.start = next
+    await preview([{ ...first, ip, next }])
+    assert.equal(net.canInspect, false)
+  }
+})
+test('网络预检五分钟过期后撤销写入弹窗', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] })
+  const { ui, net, preview, inspect } = networkFixture(t)
+  await preview()
+  await inspect()
+  net.review()
+  t.mock.timers.tick(300001)
+  await net.confirm()
+  assert.equal(ui.locked.value, false)
+  assert.equal(net.canApply, false)
+  assert.equal(requests.at(-1).action, 'networkInspect')
+})
+test('取消、拒绝、未核实或错误台账回包均不更新、不重试、不泄漏错误原文', async (t) => {
+  for (const failure of [
+    'cancel',
+    'failed',
+    'uncertain',
+    'wrongAddress',
+    'wrongProject',
+    'reject',
+  ]) {
+    const { ui, net, preview, inspect, verified } = networkFixture(t)
+    await preview()
+    await inspect()
+    net.review()
+    if (failure === 'wrongAddress') verified.snapshot.devices[0].ip = '192.0.2.155'
+    if (failure === 'wrongProject') verified.snapshot.project = 8
+    if (failure === 'failed' || failure === 'uncertain') verified.status = failure
+    replies.push(
+      failure === 'reject'
+        ? { ok: false, error: '私密信息' }
+        : { ok: true, data: failure === 'cancel' ? null : verified },
+    )
+    const n = requests.length
+    await net.confirm()
+    net.review()
+    await net.confirm()
+    assert.equal(requests.length, n + 1)
+    assert.equal(ui.data.value.devices[0].ip, '192.0.2.7')
+    assert.notEqual(net.result?.status, 'verified')
+    assert.doesNotMatch(JSON.stringify(net.result || {}), /私密信息/)
+    assert.equal(net.canApply, false)
+  }
+})

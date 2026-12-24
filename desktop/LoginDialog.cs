@@ -14,9 +14,14 @@ internal sealed class LoginDialog : Form
     internal LoginDialog(PreviewTarget target, string kind, string value, bool apply)
         : this(target.Ip, target.Port, kind, value, apply) { }
 
+    internal LoginDialog(PreviewTarget target, string next, int prefix, bool apply)
+        : this(target.Ip, target.Port, "network",
+            $"原地址 {target.Ip}/{prefix} → 新地址 {next}/{prefix}\nHTTPS 端口 {target.Port} 保持不变。", apply) { }
+
     private LoginDialog(string ip, int port, string? kind, string value, bool apply)
     {
         var configuring = kind != null;
+        var network = kind == "network";
         Text = "CamQuay 镜港 · " + (apply ? "确认写入设备" : configuring ? "配置只读预检" : "单次授权");
         FormBorderStyle = FormBorderStyle.FixedDialog;
         MaximizeBox = MinimizeBox = ShowInTaskbar = false;
@@ -35,7 +40,7 @@ internal sealed class LoginDialog : Form
         form.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, configuring ? 470 : 410));
         var confirm = new Button
         {
-            Text = apply ? "确认写入此设备" : configuring ? "授权只读预检" : "授权读取",
+            Text = apply ? (network ? "确认更改 IP 地址" : "确认写入此设备") : configuring ? "授权只读预检" : "授权读取",
             AutoSize = true, Padding = new Padding(12, 4, 12, 4),
             FlatStyle = FlatStyle.Flat, BackColor = apply ? Color.Firebrick : Color.FromArgb(37, 95, 227),
             ForeColor = Color.White, TabIndex = 0
@@ -72,6 +77,7 @@ internal sealed class LoginDialog : Form
                     "请核对电脑时钟。校时会影响录像时间戳。"),
                 "osd" => ($"现有 OSD 纯文本 → {value}", "视频画面和后续录像中的叠加文字会改变。"),
                 "bitrate" => ($"编码码率上限 → {value} kbps", "调整码率可能影响画质、带宽占用和正在播放的画面。"),
+                "network" => (value, "请先核实新地址空闲。更改 IP 可能导致设备断联或需要重启，无法自动回滚。仅在新地址验证成功后才同步台账。"),
                 _ => throw new InvalidDataException("不支持的配置操作。")
             };
             var description = Caption(plan);
@@ -89,7 +95,8 @@ internal sealed class LoginDialog : Form
         {
             var consent = new CheckBox
             {
-                Text = "我已获授权，确认将上述设置实际写入这台设备。",
+                Text = network ? "我已获授权，已确认新地址空闲，了解断联风险并同意更改 IP。"
+                    : "我已获授权，确认将上述设置实际写入这台设备。",
                 AutoSize = true, TabIndex = 2, Margin = new Padding(3, 12, 3, 3)
             };
             confirm.Enabled = false;

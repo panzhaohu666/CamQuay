@@ -44,6 +44,7 @@ import DiscoveryPanel from './DiscoveryPanel.vue'
 import MonitorPanel from './MonitorPanel.vue'
 import VideoPanel from './VideoPanel.vue'
 import ConfigPanel from './ConfigPanel.vue'
+import NetworkPanel from './NetworkPanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -79,9 +80,7 @@ const {
   canRegroup,
   tasks,
   taskIndex,
-  start,
-  prefix,
-  proposal,
+  network,
   progress,
   projectName,
   groups,
@@ -105,7 +104,6 @@ const {
   accept,
   loadFile,
   output,
-  plan,
 } = workspace()
 const menu = [
   { key: 'inventory', name: '设备台账', icon: Cctv },
@@ -113,7 +111,7 @@ const menu = [
   { key: 'monitor', name: '定时监测', icon: Activity },
   { key: 'video', name: '视频预览', icon: Video },
   { key: 'config', name: '批量配置', icon: SlidersHorizontal },
-  { key: 'plan', name: 'IP 规划', icon: Network },
+  { key: 'plan', name: '网络配置', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
   { key: 'report', name: '交付报告', icon: ClipboardList },
 ] as const
@@ -123,7 +121,7 @@ const headings: Record<Page, string> = {
   monitor: '按固定名单定时检查设备，跟踪在线状态变化。',
   video: '选择画面后可更换设备、切换码流或保存截图。',
   config: '先预检当前配置，确认后逐台写入并回读验证。',
-  plan: '依据台账顺序规划地址，只生成预览。',
+  plan: '按台账顺序规划连续地址，或为单台设备预检并修改静态 IPv4。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
   report: '导出设备清单与最近一次检查结果。',
 }
@@ -178,7 +176,6 @@ function resetGroupTarget() {
   ungroup.value = false
 }
 const dialog = ref<HTMLDialogElement>()
-const conflicts = computed(() => proposal.value.filter((row) => row.conflict).length)
 watch(modal, async (value) => {
   await nextTick()
   if (value && !dialog.value?.open) dialog.value?.showModal()
@@ -202,6 +199,7 @@ onMounted(() => mutate('state'))
         :data-nav-monitor="item.key === 'monitor' ? '' : undefined"
         :data-nav-video="item.key === 'video' ? '' : undefined"
         :data-nav-config="item.key === 'config' ? '' : undefined"
+        :data-nav-plan="item.key === 'plan' ? '' : undefined"
         :disabled="!canNavigate(item.key)"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
@@ -237,7 +235,7 @@ onMounted(() => mutate('state'))
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.5.0</small>
+        <CircleHelp />使用说明 <small class="right">v0.6.0</small>
       </button>
     </aside>
     <section class="body">
@@ -486,53 +484,15 @@ onMounted(() => mutate('state'))
           @busy="configuring = $event"
           @inventory="navigate('inventory')"
         />
-        <div class="panel tool-page" v-else-if="page === 'plan'">
-          <div class="panel-title">
-            <Network />
-            <h2>连续地址分配</h2>
-            <small>已选 {{ selected.length }} 台</small>
-          </div>
-          <p>仅核对本项目的地址占用情况，未检测实际网络。按当前排序分配，不修改台账或设备。</p>
-          <form class="row" @submit.prevent="plan">
-            <label>起始 IP<input required v-model.trim="start" /></label
-            ><label
-              >前缀长度<input type="number" required min="8" max="30" v-model.number="prefix"
-            /></label>
-            <button class="primary" :disabled="!selected.length">生成预览</button>
-          </form>
-          <div v-if="!selected.length" class="empty">
-            <Network />
-            <p>请先在台账中勾选需要规划的设备。</p>
-            <button @click="navigate('inventory')">选择设备</button>
-          </div>
-          <template v-else>
-            <p v-if="proposal.length">
-              已规划 {{ proposal.length }} 个地址，发现 {{ conflicts }} 处占用。
-            </p>
-            <div class="scroll">
-              <table>
-                <thead>
-                  <tr>
-                    <th>设备名称</th>
-                    <th>原地址</th>
-                    <th>建议地址</th>
-                    <th>台账占用</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(r, i) in selected" :key="r.id">
-                    <td>{{ r.name }}</td>
-                    <td>{{ r.ip }}</td>
-                    <td>{{ proposal[i]?.next || '—' }}</td>
-                    <td :class="{ bad: proposal[i]?.conflict }">
-                      {{ proposal[i]?.conflict || (proposal.length ? '无冲突' : '—') }}
-                    </td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </template>
-        </div>
+        <NetworkPanel
+          v-else-if="page === 'plan'"
+          :ui="network"
+          :snapshot="data"
+          :selected="selected"
+          :monitoring="monitor.active || monitor.running"
+          @inventory="navigate('inventory')"
+          @monitor="navigate('monitor')"
+        />
         <div v-else-if="page === 'history'" class="history panel">
           <template v-if="task">
             <div class="timeline">
@@ -765,7 +725,7 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.5.0 · MIT</small>
+              <small>v0.6.0 · MIT</small>
             </div>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
@@ -790,6 +750,11 @@ onMounted(() => mutate('state'))
             <p>
               预检通过后，请在 5
               分钟内核对原值和计划值，确认后才会写入设备。失败或回读结果不确定时停止后续操作，已执行的更改不会自动回滚。
+            </p>
+            <p>
+              「网络配置」支持多台地址预览。修改地址需停止监测、单选设备并先生成预览。仅支持单网卡同子网静态
+              IPv4，保留前缀长度。需人工确认新地址空闲，设备独享的同一张可信 HTTPS
+              证书须预先覆盖两个地址。设备可能失联，验证成功后自动更新台账。
             </p>
             <p>
               需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备

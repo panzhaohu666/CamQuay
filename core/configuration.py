@@ -45,7 +45,7 @@ def _text(parent, tag):
     return node.text
 
 
-def _soap(row, auth, operation, children):
+def _soap(row, auth, operation, children, *, check_peer=None):
     media = operation in {
         "GetOSDs",
         "SetOSD",
@@ -63,6 +63,10 @@ def _soap(row, auth, operation, children):
     ).encode()
     connection = http.client.HTTPSConnection(row["ip"], row["port"], timeout=5)
     try:
+        if check_peer is not None:
+            # Verify the peer on this connection before sending a UsernameToken.
+            connection.connect()
+            check_peer(connection.sock)
         connection.request(
             "POST",
             path,

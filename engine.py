@@ -11,6 +11,7 @@ from pathlib import Path
 
 from core import onvif, reports
 from core.configuration import Configurator, result as config_result
+from core.network_flow import NetworkChange
 from core.store import Store, normalize
 
 
@@ -111,6 +112,7 @@ class Engine:
         self.close()
         self.db, self.project, self.demo = db, key, demo
         self.config = Configurator()
+        self.network = NetworkChange()
 
     def snapshot(self):
         return dict(
@@ -278,14 +280,37 @@ class Engine:
             return config_result("failed", "连接参数已变更，请重新预检")
         return self.config.run(row, p, apply)
 
+    def _network(self, p, apply):
+        fields = {"device", "ip", "port", "https", "next", "prefix"}
+        if apply:
+            fields.update(("ticket", "reserved"))
+        if not self.demo:
+            fields.update(("username", "password"))
+        try:
+            self._confirm_context(p, fields)
+            row = self._selection([p["device"]])[0]
+        except ValueError:
+            self.network.clear()
+            return config_result("failed", "项目、设备或授权已改变，请重新预检")
+        outcome = self.network.run(row, p, apply, self.db)
+        if outcome["status"] == "verified":
+            self.config.clear()
+            outcome["snapshot"] = self.snapshot()
+        return outcome
+
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
+        if action in ("networkInspect", "networkApply"):
+            return self._network(p, action == "networkApply")
+        if action in ("configApply", "plan"):
+            self.network.clear()
         if action in ("configInspect", "configApply"):
             return self._configure(p, action == "configApply")
         if action in ("project", "save", "remove", "demo") or (
             action == "state" and "project" in p
         ):
             self.config.clear()
+            self.network.clear()
         if action == "state":
             if "project" in p:
                 db.devices(p["project"])

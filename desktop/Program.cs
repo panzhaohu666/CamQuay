@@ -138,10 +138,15 @@ internal sealed class MainWindow : Form
                     if (reply.TryGetProperty("ok", out var ok))
                     {
                         if (ok.GetBoolean() && reply.TryGetProperty("data", out var data) &&
-                            data.ValueKind == JsonValueKind.Object && data.TryGetProperty("devices", out _))
+                            data.ValueKind == JsonValueKind.Object)
                         {
-                            demo = data.GetProperty("demo").GetBoolean();
-                            previews.Update(data);
+                            // A verified IP change returns the updated inventory with the result.
+                            var state = data.TryGetProperty("snapshot", out var snapshot) ? snapshot : data;
+                            if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out _))
+                            {
+                                demo = state.GetProperty("demo").GetBoolean();
+                                previews.Update(state);
+                            }
                         }
                         if (modeRequest.HasValue && reply.GetProperty("id").GetInt64() == modeRequest)
                             modeRequest = null;
@@ -181,9 +186,12 @@ internal sealed class MainWindow : Form
                 Reply(new { id = request.Id, ok = true, data = request.Interfaces(demo) });
                 return;
             }
-            var line = request.IsConfig
-                ? request.PrepareConfig(previews.Inventory, demo, PromptConfig)
-                : request.Prepare(ChooseFile, PromptLogin, demo);
+            var line = request switch
+            {
+                { IsNetwork: true } => request.PrepareNetwork(previews.Inventory, demo, PromptNetwork),
+                { IsConfig: true } => request.PrepareConfig(previews.Inventory, demo, PromptConfig),
+                _ => request.Prepare(ChooseFile, PromptLogin, demo)
+            };
             if (line is null)
             {
                 Reply(new { id = request.Id, ok = true, data = (object?)null });
@@ -216,7 +224,8 @@ internal sealed class MainWindow : Form
         }
         catch (Exception ex)
         {
-            Failure(request?.IsConfig == true ? "配置通信中断，请人工核对设备状态后再试。" :
+            Failure(request?.IsNetwork == true ? "网络配置中断，请人工核对新旧地址和台账，勿直接重试。" :
+                request?.IsConfig == true ? "配置通信中断，请人工核对设备状态后再试。" :
                 request?.Action == "login" ? "授权读取中断，请重新启动 CamQuay。" : $"请求失败。{ex.Message}");
         }
     }
@@ -253,6 +262,13 @@ internal sealed class MainWindow : Form
     {
         if (smoke || stopping) return null;
         using var dialog = new LoginDialog(target, kind, value, apply);
+        return dialog.Prompt(this);
+    }
+
+    private (string Username, string Password)? PromptNetwork(PreviewTarget target, string next, int prefix, bool apply)
+    {
+        if (smoke || stopping) return null;
+        using var dialog = new LoginDialog(target, next, prefix, apply);
         return dialog.Prompt(this);
     }
 
@@ -351,8 +367,20 @@ internal sealed class MainWindow : Form
         await Click("button[data-apply-config]", "核对配置计划");
         await Click("dialog[open] button[data-confirm-config]", "确认模拟写入");
         await WaitFor("document.querySelectorAll('[data-config-verified] tbody tr').length === 3", "三台设备模拟回读");
+        await Capture("CamQuay-config.png");
+        await Click("button[data-nav-inventory]", "返回台账选择单台设备");
+        for (int row = 3; row >= 2; row--)
+            await Click($"tbody tr:nth-child({row}) input[data-select-device]:checked", $"取消勾选第 {row} 台设备");
+        await Click("button[data-nav-plan]", "网络配置");
+        await Click("button[data-plan]", "地址规划");
+        await Click("button[data-network-inspect]", "模拟网络预检");
+        await Click("button[data-network-apply]", "核对新旧地址");
+        await Click("dialog[open] button[data-network-confirm]", "模拟更改地址");
+        await WaitFor("!!document.querySelector('[data-network-verified]')", "新地址回读");
         await Capture("CamQuay-preview.png");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, configuration preflight, confirmation and readback for three demo devices");
+        await Click("button[data-nav-inventory]", "核对更新后的台账");
+        await WaitFor("document.querySelector('tbody tr:first-child .mono')?.textContent.trim() === '192.0.2.150'", "台账同步至验证后的地址");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback for three demo devices, IP planning, network preflight, confirmation, verified change and inventory sync");
         ExitCode = 0;
         Close();
     }

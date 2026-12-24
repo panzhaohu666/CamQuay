@@ -151,10 +151,11 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 action is "state" or "project" or "save" or "remove" or "group" or "plan" or "check"
                     or "regroup" or "refresh" or "interfaces" or "discover"
                     or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
-                    or "configInspect" or "configApply"
+                    or "configInspect" or "configApply" or "networkInspect" or "networkApply"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload &&
-                (action is not ("login" or "configInspect" or "configApply") || obj.Count == 3))
+                (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply")
+                 || obj.Count == 3))
                 return new Request(id, action, payload);
         }
         catch (JsonException ex)
@@ -169,7 +170,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         bool? currentDemo = null)
     {
         if (IsPreview) throw new InvalidDataException("视频预览仅由桌面端处理。");
-        if (IsConfig) throw new InvalidDataException("配置操作需先核对设备并单独授权。");
+        if (IsConfig || IsNetwork) throw new InvalidDataException("配置操作需先核对设备并单独授权。");
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
@@ -191,6 +192,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
 
     internal bool IsPreview => Action is "previewOpen" or "previewClose" or "previewFrame" or "captureFrame";
     internal bool IsConfig => Action is "configInspect" or "configApply";
+    internal bool IsNetwork => Action is "networkInspect" or "networkApply";
 
     internal T Field<T>(string key, string error) =>
         Payload[key] is JsonValue node && node.TryGetValue<T>(out var value) && value is not null
@@ -259,7 +261,6 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (!IsConfig || Field<bool>("demo", invalid) != demo) throw new InvalidDataException(invalid);
         bool apply = Action == "configApply";
         var target = ConfirmTarget(apply ? 10 : 9);
-        var https = Field<bool>("https", invalid);
         var kind = Field<string>("kind", invalid);
         var value = Field<string>("value", invalid);
         if (kind is "name" or "osd")
@@ -278,6 +279,48 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 throw new InvalidDataException(invalid);
         }
         else if (kind != "time" || value != "utc") throw new InvalidDataException(invalid);
+        var payload = Payload.DeepClone().AsObject();
+        payload["value"] = value;
+        return Authorize(inventory, demo, target, apply, payload, () => prompt(target, kind, value, apply));
+    }
+
+    internal string? PrepareNetwork(PreviewInventory inventory, bool demo,
+        Func<PreviewTarget, string, int, bool, (string Username, string Password)?> prompt)
+    {
+        const string invalid = "请重新核对网络配置、预检结果和目标地址。";
+        if (!IsNetwork || Field<bool>("demo", invalid) != demo) throw new InvalidDataException(invalid);
+        bool apply = Action == "networkApply";
+        var target = ConfirmTarget(apply ? 11 : 9);
+        var next = Field<string>("next", invalid);
+        var prefix = Field<int>("prefix", invalid);
+        if (prefix is < 8 or > 30 || target.Ip == next ||
+            NetworkOf(target.Ip, prefix) != NetworkOf(next, prefix) ||
+            (apply && !Field<bool>("reserved", invalid)))
+            throw new InvalidDataException(invalid);
+        return Authorize(inventory, demo, target, apply, Payload.DeepClone().AsObject(),
+            () => prompt(target, next, prefix, apply));
+    }
+
+    private static uint NetworkOf(string ip, int prefix)
+    {
+        const string invalid = "请使用同一子网内两个不同的有效 IPv4 主机地址。";
+        if (!IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork ||
+            address.ToString() != ip) throw new InvalidDataException(invalid);
+        var bytes = address.GetAddressBytes();
+        if (bytes[0] is 0 or 127 or >= 224 || (bytes[0] == 169 && bytes[1] == 254))
+            throw new InvalidDataException(invalid);
+        var bits = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+        var hostMask = uint.MaxValue >> prefix;
+        var host = bits & hostMask;
+        if (host == 0 || host == hostMask) throw new InvalidDataException(invalid);
+        return bits & ~hostMask;
+    }
+
+    private string? Authorize(PreviewInventory inventory, bool demo, PreviewTarget target, bool apply,
+        JsonObject payload, Func<(string Username, string Password)?> prompt)
+    {
+        const string invalid = "请重新核对配置目标、参数和预检结果。";
+        var https = Field<bool>("https", invalid);
         if (apply)
         {
             var ticket = Field<string>("ticket", invalid);
@@ -285,8 +328,6 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 throw new InvalidDataException(invalid);
         }
 
-        var payload = Payload.DeepClone().AsObject();
-        payload["value"] = value;
         if (demo) return JsonSerializer.Serialize(new { id = Id, action = Action, payload });
         if (!https) throw new InvalidDataException("配置设备仅支持 HTTPS。");
         var address = new JsonObject
@@ -295,7 +336,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
             ["port"] = target.Port, ["https"] = https, ["demo"] = demo, ["confirmed"] = true
         };
         inventory.Confirm(address);
-        var credentials = prompt(target, kind, value, apply);
+        var credentials = prompt();
         if (credentials is not { } login) return null;
         // The modal prompt can process engine replies while the operator checks the target.
         if (!inventory.Contains(target)) throw new InvalidDataException(invalid);

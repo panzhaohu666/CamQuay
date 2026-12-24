@@ -146,6 +146,18 @@ class Store:
             self._db.execute("BEGIN IMMEDIATE")
             yield {d["id"]: d for d in self.devices(project)}
 
+    def change_ip(self, project, original, address):
+        """Commit a verified address only if the original endpoint is still current."""
+        ip = normalize({"name": original["name"], "ip": address})["ip"]
+        with self._db:
+            changed = self._db.execute(
+                """UPDATE devices SET ip=?, status='unknown', checked='', detail=''
+                   WHERE project=? AND id=? AND ip=? AND port=? AND https=?""",
+                (ip, project, original["id"], original["ip"], original["port"], original["https"]),
+            )
+            if changed.rowcount != 1:
+                raise ValueError("台账中的连接参数已变化")
+
     def save(self, project, rows):
         """Replace edited rows within one transaction so address swaps are valid."""
         with self._batch(project, rows) as remaining:
