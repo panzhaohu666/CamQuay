@@ -45,6 +45,7 @@ import MonitorPanel from './MonitorPanel.vue'
 import VideoPanel from './VideoPanel.vue'
 import ConfigPanel from './ConfigPanel.vue'
 import NetworkPanel from './NetworkPanel.vue'
+import AcceptancePanel from './AcceptancePanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -69,6 +70,8 @@ const {
   loginDone,
   incoming,
   monitor,
+  monitorPaused,
+  acceptance,
   locked,
   canNavigate,
   configuring,
@@ -113,7 +116,7 @@ const menu = [
   { key: 'config', name: '批量配置', icon: SlidersHorizontal },
   { key: 'plan', name: '网络配置', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
-  { key: 'report', name: '交付报告', icon: ClipboardList },
+  { key: 'report', name: '智能交付', icon: ClipboardList },
 ] as const
 const headings: Record<Page, string> = {
   inventory: '管理设备清单，按需检查连接与设备信息。',
@@ -123,7 +126,7 @@ const headings: Record<Page, string> = {
   config: '先预检当前配置，确认后逐台写入并回读验证。',
   plan: '按台账顺序规划连续地址，或为单台设备预检并修改静态 IPv4。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
-  report: '导出设备清单与最近一次检查结果。',
+  report: '核对健康状况和台账差异，导出 Excel 验收报告。',
 }
 const statusItems: { key: Status | ''; name: string; icon: typeof Box }[] = [
   { key: '', name: '设备总数', icon: Box },
@@ -145,7 +148,7 @@ const dialogName = computed(
       import: '确认导入清单',
       regroup: '管理分组',
       help: '关于镜港',
-      export: '导出交付报告',
+      export: '导出设备台账',
       '': '',
     })[modal.value],
 )
@@ -200,6 +203,7 @@ onMounted(() => mutate('state'))
         :data-nav-video="item.key === 'video' ? '' : undefined"
         :data-nav-config="item.key === 'config' ? '' : undefined"
         :data-nav-plan="item.key === 'plan' ? '' : undefined"
+        :data-nav-report="item.key === 'report' ? '' : undefined"
         :disabled="!canNavigate(item.key)"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
@@ -214,7 +218,7 @@ onMounted(() => mutate('state'))
           {{
             monitor.error
               ? '!'
-              : monitor.active && page === 'config'
+              : monitor.active && monitorPaused
                 ? '暂停'
                 : monitor.changes.length || '运行中'
           }}
@@ -235,7 +239,7 @@ onMounted(() => mutate('state'))
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.6.0</small>
+        <CircleHelp />使用说明 <small class="right">v0.7.0</small>
       </button>
     </aside>
     <section class="body">
@@ -263,11 +267,11 @@ onMounted(() => mutate('state'))
           v-if="(monitor.active || monitor.running) && page !== 'monitor'"
           class="link monitor-link"
           :disabled="!canNavigate('monitor')"
-          :title="page === 'config' ? '离开批量配置页后自动恢复监测' : '打开定时监测'"
+          :title="monitorPaused ? '离开当前页后自动恢复监测' : '打开定时监测'"
           @click="navigate('monitor')"
         >
           <Activity />{{
-            page === 'config'
+            monitorPaused
               ? '监测暂停 · 离页恢复'
               : monitor.running
                 ? '刷新中 ' + monitor.done + ' / ' + monitor.rows.length
@@ -290,7 +294,7 @@ onMounted(() => mutate('state'))
           <div class="row" v-if="page === 'inventory'">
             <button @click="loadFile"><FileUp />导入清单</button>
             <button @click="show('export')" :disabled="!reportRows.length">
-              <FileDown />导出报告
+              <FileDown />导出台账
             </button>
             <button class="primary" @click="editor()"><Plus />添加设备</button>
           </div>
@@ -542,37 +546,17 @@ onMounted(() => mutate('state'))
             <button @click="navigate('inventory')">前往设备台账</button>
           </div>
         </div>
-        <div v-else class="panel tool-page">
-          <div class="panel-title">
-            <FileSpreadsheet />
-            <h2>{{ projectName }}</h2>
-            <small>{{ data.demo ? '演示数据' : '项目台账' }}</small>
-          </div>
-          <p>
-            当前范围为{{
-              selected.length
-                ? '已选择的设备'
-                : filtered.length === data.devices.length
-                  ? '整个项目'
-                  : '筛选结果'
-            }}，共 {{ reportRows.length }} 台。可返回台账调整范围。
-          </p>
-          <div class="summary">
-            <div v-for="(label, key) in labels" :key="key">
-              {{ label }}<b>{{ count(reportRows)[key] }}</b>
-            </div>
-          </div>
-          <p>
-            Excel 包含可筛选的设备明细和交付汇总。CSV 仅包含明细，使用 UTF-8 编码。导出内容包含 IP
-            和序列号，分享前请检查。
-          </p>
-          <div class="row">
-            <button class="primary" :disabled="!reportRows.length" @click="output('xlsx')">
-              <Download />导出 Excel
-            </button>
-            <button :disabled="!reportRows.length" @click="output('csv')">导出 CSV</button>
-          </div>
-        </div>
+        <AcceptancePanel
+          v-else
+          :ui="acceptance"
+          :demo="data.demo"
+          :locked="locked"
+          :selected="!!selected.length"
+          :size="reportRows.length"
+          :total="data.devices.length"
+          @inventory="navigate('inventory')"
+          @output="output"
+        />
       </main>
     </section>
     <dialog ref="dialog" @cancel.prevent="!busy && show('')">
@@ -725,7 +709,7 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.6.0 · MIT</small>
+              <small>v0.7.0 · MIT</small>
             </div>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
@@ -757,6 +741,16 @@ onMounted(() => mutate('state'))
               证书须预先覆盖两个地址。设备可能失联，验证成功后自动更新台账。
             </p>
             <p>
+              「智能交付」优先分析台账勾选的设备，未勾选时按筛选结果分析。此页暂停定时监测，离开后恢复。
+              最近检查离线或异常会标为异常。未检查、检查超过 24
+              小时、时间异常、信息不全或序列号重复均需复核。
+            </p>
+            <p>
+              选择同项目、同来源的标准台账 Excel 或 CSV 作基准，保留八列并填写端口和 HTTPS。
+              优先按唯一序列号匹配，缺失时再核对 IP。全项目对比还会列出仅在基准中出现的设备。
+              验收报告仅用于离线核对，仍需现场签收。
+            </p>
+            <p>
               需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备
               IP。账号和密码仅在 Windows 对话框输入，用于本次 WS-Security 只读请求。
             </p>
@@ -771,7 +765,8 @@ onMounted(() => mutate('state'))
           <template v-if="modal === 'export'">
             <p>
               导出「{{ projectName }}」的{{ selected.length ? '勾选记录' : '当前列表' }}，共
-              {{ reportRows.length }} 台。报告包含 IP、序列号和最近检查结果。
+              {{ reportRows.length }} 台。台账包含
+              IP、序列号和最近检查结果。验收报告请在「智能交付」导出。
             </p>
             <div class="row">
               <button type="button" class="primary" @click="output('xlsx')">

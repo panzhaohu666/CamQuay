@@ -114,7 +114,7 @@ def _format(path):
     return ext
 
 
-def read_rows(path):
+def read_rows(path, *, baseline=None):
     """Return valid device records, never IDs or verification results from another project."""
     path = Path(path)
     ext = _format(path)
@@ -131,15 +131,34 @@ def read_rows(path):
         raise ValueError("首行必须包含“设备名称”和“IP地址”")
     if None in header or len(set(header)) != len(header):
         raise ValueError("表头包含未知列或重复列，请按模板填写，不要添加密码列")
+    if baseline is not None:
+        project, demo = baseline
+        source = "演示数据" if demo else "项目台账"
+        if not set(EDITABLE).issubset(header):
+            raise ValueError("请选择包含全部 8 个台账字段的标准 Excel 或 CSV 基准文件")
+        if ("project" in header) != ("source" in header):
+            raise ValueError("基准文件中的项目名称与数据来源须同时提供")
+    addresses = set()
     rows = []
     for index, values in enumerate(table[1:], 2):
         if all(value is None or value == "" for value in values):
             continue
         if len(values) > len(header):
             raise ValueError(f"第 {index} 行数据超出表头范围")
-        fields = {k: v for k, v in zip(header, values) if k in EDITABLE}
+        record = dict(zip(header, values))
+        fields = {k: v for k, v in record.items() if k in EDITABLE}
         try:
-            rows.append(normalize(fields))
+            if baseline is not None:
+                if "project" in header and (record.get("project") != project or record.get("source") != source):
+                    raise ValueError("基准文件与当前项目或运行模式不符")
+                if any(fields.get(k) in ("", None) for k in ("port", "https")):
+                    raise ValueError("基准台账须明确填写端口和 HTTPS")
+            row = normalize(fields)
+            if baseline is not None:
+                if row["ip"] in addresses:
+                    raise ValueError("基准台账中 IP 地址重复")
+                addresses.add(row["ip"])
+            rows.append(row)
         except ValueError as exc:
             raise ValueError(f"第 {index} 行，{exc}") from exc
     if not rows:

@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from core import onvif, reports
+from core.acceptance import Acceptance
 from core.configuration import Configurator, result as config_result
 from core.network_flow import NetworkChange
 from core.store import Store, normalize
@@ -113,6 +114,7 @@ class Engine:
         self.db, self.project, self.demo = db, key, demo
         self.config = Configurator()
         self.network = NetworkChange()
+        self.acceptance = Acceptance()
 
     def snapshot(self):
         return dict(
@@ -298,8 +300,46 @@ class Engine:
             outcome["snapshot"] = self.snapshot()
         return outcome
 
+    def _delivery(self, p, export):
+        if not isinstance(p, dict):
+            raise ValueError("请重新选择验收范围")
+        fields = (
+            {"project", "demo", "token", "path"}
+            if export
+            else {"project", "demo", "ids", "baseline"}
+        )
+        if not export and p.get("baseline") == "file":
+            fields.add("path")
+        if (
+            set(p) != fields
+            or p["demo"] is not self.demo
+            or type(p["project"]) is not int
+            or p["project"] != self.project
+        ):
+            raise ValueError("项目、运行模式或报告参数无效，请重新生成预览")
+        if export:
+            return self.acceptance.export(self.snapshot(), p)
+        selected = self._selection(p["ids"])
+        return self.acceptance.analyze(self.snapshot(), selected, p, example_devices)
+
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
+        if action in ("acceptance", "acceptanceExport"):
+            return self._delivery(p, action == "acceptanceExport")
+        if action in (
+            "project",
+            "demo",
+            "save",
+            "remove",
+            "group",
+            "regroup",
+            "refresh",
+            "check",
+            "login",
+            "networkApply",
+            "configApply",
+        ) or (action == "state" and "project" in p):
+            self.acceptance.clear()
         if action in ("networkInspect", "networkApply"):
             return self._network(p, action == "networkApply")
         if action in ("configApply", "plan"):

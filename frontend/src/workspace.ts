@@ -2,6 +2,7 @@ import { computed, ref, watch } from 'vue'
 import { ask } from './bridge.ts'
 import { useMonitor } from './monitor.ts'
 import { useNetwork } from './network.ts'
+import { useAcceptance } from './acceptance.ts'
 import {
   filterRows,
   selectedRows,
@@ -105,10 +106,11 @@ export function workspace() {
     if (kept.length !== ids.value.length) ids.value = kept
     index.value = Math.min(index.value, pages.value)
   }
+  const monitorPaused = computed(() => page.value === 'config' || page.value === 'report')
   const monitor = useMonitor(
     data,
     selected,
-    () => !!busy.value || !!modal.value || discovering.value || page.value === 'config',
+    () => !!busy.value || !!modal.value || discovering.value || monitorPaused.value,
     applyResults,
     ask,
   )
@@ -120,13 +122,25 @@ export function workspace() {
     ask,
     applyResults,
   )
-  const locked = computed(
+  const occupied = computed(
     () => network.busy || configuring.value || discovering.value || monitor.running || !!busy.value,
   )
+  const acceptance = useAcceptance(
+    data,
+    reportRows,
+    computed(() => page.value === 'report'),
+    () => occupied.value || !!modal.value,
+    ask,
+  )
+  const locked = computed(() => occupied.value || acceptance.busy)
   function canNavigate(dest: Page) {
     return (
       !locked.value ||
-      (!network.busy && !configuring.value && monitor.running && dest === 'monitor')
+      (!acceptance.busy &&
+        !network.busy &&
+        !configuring.value &&
+        monitor.running &&
+        dest === 'monitor')
     )
   }
   watch(
@@ -184,7 +198,7 @@ export function workspace() {
     ids.value = [...set]
   }
   function show(d: Dialog) {
-    if (network.busy || configuring.value) return
+    if (acceptance.busy || network.busy || configuring.value) return
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -248,8 +262,8 @@ export function workspace() {
   function navigate(dest: Page) {
     if (!canNavigate(dest)) return
     toast.value = ''
-    page.value = dest
     show('')
+    page.value = dest
     if (dest === 'history') void run('读取检查记录', loadHistory)
   }
   async function mutate(action: string, payload: object = {}, message = '') {
@@ -320,7 +334,7 @@ export function workspace() {
       })
       if (n !== null) {
         show('')
-        flash(template ? '导入模板已保存' : '已导出 ' + n + ' 台设备的交付报告')
+        flash(template ? '导入模板已保存' : '已导出 ' + n + ' 台设备的台账')
       }
     })
   }
@@ -345,6 +359,8 @@ export function workspace() {
     loginDone,
     incoming,
     monitor,
+    monitorPaused,
+    acceptance,
     locked,
     canNavigate,
     configuring,

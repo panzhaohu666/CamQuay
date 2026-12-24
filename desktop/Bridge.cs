@@ -152,9 +152,11 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                     or "regroup" or "refresh" or "interfaces" or "discover"
                     or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
                     or "configInspect" or "configApply" or "networkInspect" or "networkApply"
+                    or "acceptance" or "acceptanceExport"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload &&
-                (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply")
+                (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply"
+                    or "acceptance" or "acceptanceExport")
                  || obj.Count == 3))
                 return new Request(id, action, payload);
         }
@@ -174,6 +176,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
+        if (Action is "acceptance" or "acceptanceExport") return PrepareAcceptance(chooseFile, currentDemo);
         // 文件路径完全由系统对话框决定，不接收页面传入的路径。
         Payload.Remove("path");
         if (Action is "import" or "export" or "template")
@@ -204,6 +207,46 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (Action != "interfaces" || Payload.Count != 1 || Field<bool>("demo", invalid) != currentDemo)
             throw new InvalidDataException(invalid);
         return Adapter.List(currentDemo.Value);
+    }
+
+    private string? PrepareAcceptance(Func<string, string, string?> chooseFile, bool? currentDemo)
+    {
+        const string invalid = "请重新核对验收项目、设备名单和基准。";
+        bool export = Action == "acceptanceExport";
+        if (Payload.Count != (export ? 3 : 4) || Field<bool>("demo", invalid) != currentDemo ||
+            Field<long>("project", invalid) < 1)
+            throw new InvalidDataException(invalid);
+        if (export)
+        {
+            var token = Field<string>("token", invalid);
+            if (token.Length != 32 || !token.All(char.IsAsciiHexDigitLower))
+                throw new InvalidDataException("请重新生成验收结果后再导出。");
+        }
+        else
+        {
+            if (Payload["ids"] is not JsonArray { Count: > 0 } ids)
+                throw new InvalidDataException(invalid);
+            var selected = new HashSet<long>();
+            foreach (var item in ids)
+                if (item is not JsonValue number || !number.TryGetValue<long>(out var id) ||
+                    id < 1 || !selected.Add(id))
+                    throw new InvalidDataException(invalid);
+            var baseline = Field<string>("baseline", invalid);
+            if (baseline == "none" || (baseline == "demo" && currentDemo == true))
+                return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
+            if (baseline != "file") throw new InvalidDataException(invalid);
+        }
+
+        var path = chooseFile(Action, "xlsx");
+        if (path is null) return null;
+        var extension = Path.GetExtension(path).ToLowerInvariant();
+        if (export && extension != ".xlsx")
+            throw new InvalidDataException("验收报告仅支持 xlsx 格式。");
+        if (extension is not (".xlsx" or ".csv"))
+            throw new InvalidDataException("请选择 xlsx 或 csv 格式的验收基准。");
+        var payload = Payload.DeepClone().AsObject();
+        payload["path"] = path;
+        return JsonSerializer.Serialize(new { id = Id, action = Action, payload });
     }
 
     private string PrepareDiscovery(bool? currentDemo)

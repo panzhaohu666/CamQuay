@@ -9,6 +9,7 @@ void Check(bool condition, string message)
 PreviewTests.Run();
 ConfigTests.Run();
 NetworkTests.Run();
+AcceptanceTests.Run();
 var key = $"CamQuay-tests-{Guid.NewGuid():N}";
 using (var one = Engine.SingleInstance(key))
 using (var two = Engine.SingleInstance(key))

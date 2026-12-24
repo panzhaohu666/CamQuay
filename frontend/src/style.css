@@ -403,8 +403,7 @@ main {
 .stat small {
   color: #687892;
 }
-.stat b,
-.summary b {
+.stat b {
   font-size: 27px;
   display: block;
   font-weight: 650;
@@ -672,15 +671,10 @@ footer select {
   margin-top: 4px;
   font-size: 13px;
 }
-.tool-page,
 .task {
   padding: 26px;
   gap: 18px;
   overflow: auto;
-}
-.tool-page .empty {
-  height: auto;
-  flex: 1;
 }
 .panel-title > svg {
   width: 26px;
@@ -694,15 +688,6 @@ footer select {
   color: var(--weak);
   margin-left: auto;
   white-space: nowrap;
-}
-.tool-page form {
-  align-items: flex-end;
-}
-.tool-page .scroll {
-  min-height: 130px;
-}
-.tool-page p {
-  font-size: 14px;
 }
 .history {
   flex-direction: row;
@@ -754,20 +739,6 @@ footer select {
 .task td {
   line-height: 1.65;
   padding-block: 10px;
-}
-.summary {
-  display: flex;
-  background: #f6f9ff;
-  border-radius: 10px;
-  padding: 23px;
-  color: var(--weak);
-}
-.summary div {
-  flex: 1;
-  padding-left: 17px;
-}
-.summary div + div {
-  border-left: 1px solid var(--line);
 }
 dialog {
   padding: 0;

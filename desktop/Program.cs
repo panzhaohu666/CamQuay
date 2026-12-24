@@ -237,15 +237,28 @@ internal sealed class MainWindow : Form
 
     private string? ChooseFile(string action, string format)
     {
-        using FileDialog dialog = action == "import"
-            ? new OpenFileDialog { Title = "导入设备清单", CheckFileExists = true }
+        if (smoke)
+        {
+            const string testFile = "CamQuay-acceptance.xlsx";
+            return action == "acceptanceExport" && demo && !File.Exists(testFile)
+                ? Path.GetFullPath(testFile) : null;
+        }
+        var acceptance = action == "acceptanceExport";
+        using FileDialog dialog = action is "import" or "acceptance"
+            ? new OpenFileDialog
+            {
+                Title = action == "acceptance" ? "选择基准台账" : "导入设备清单",
+                CheckFileExists = true
+            }
             : new SaveFileDialog
             {
-                Title = action == "template" ? "保存导入模板" : "导出交付报告",
-                FileName = action == "template" ? "CamQuay-设备模板" : $"交付报告-{DateTime.Now:yyyyMMdd-HHmm}",
+                Title = acceptance ? "导出验收报告" : action == "template" ? "保存导入模板" : "导出交付报告",
+                FileName = acceptance ? $"验收报告-{DateTime.Now:yyyyMMdd-HHmmss}" :
+                    action == "template" ? "CamQuay-设备模板" : $"交付报告-{DateTime.Now:yyyyMMdd-HHmm}",
                 OverwritePrompt = true
             };
-        dialog.Filter = "Excel 工作簿 (*.xlsx)|*.xlsx|CSV 文件 (*.csv)|*.csv";
+        dialog.Filter = acceptance ? "Excel 工作簿 (*.xlsx)|*.xlsx" :
+            "Excel 工作簿 (*.xlsx)|*.xlsx|CSV 文件 (*.csv)|*.csv";
         dialog.FilterIndex = format == "csv" ? 2 : 1;
         dialog.RestoreDirectory = true;
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
@@ -377,10 +390,23 @@ internal sealed class MainWindow : Form
         await Click("button[data-network-apply]", "核对新旧地址");
         await Click("dialog[open] button[data-network-confirm]", "模拟更改地址");
         await WaitFor("!!document.querySelector('[data-network-verified]')", "新地址回读");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-network.png");
         await Click("button[data-nav-inventory]", "核对更新后的台账");
         await WaitFor("document.querySelector('tbody tr:first-child .mono')?.textContent.trim() === '192.0.2.150'", "台账同步至验证后的地址");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback for three demo devices, IP planning, network preflight, confirmation, verified change and inventory sync");
+        await view.CoreWebView2.ExecuteScriptAsync("document.querySelector('input[data-select-device]:checked')?.click()");
+        await WaitFor("!document.querySelector('input[data-select-device]:checked')", "恢复全项目范围");
+        await Click("button[data-nav-report]", "智能交付");
+        await WaitFor("!!document.querySelector('[data-acceptance-ready]')", "健康检查");
+        await Click("button[data-demo-baseline]", "载入演示基准");
+        await WaitFor("!!document.querySelector('[data-baseline-demo]')", "配置对比");
+        await Capture("CamQuay-preview.png");
+        await Click("button[data-export-acceptance]", "导出演示验收报告");
+        await WaitFor("!!document.querySelector('[data-acceptance-exported]')", "验收报告已保存");
+        using (var book = System.IO.Compression.ZipFile.OpenRead("CamQuay-acceptance.xlsx"))
+            for (int i = 1; i <= 3; i++)
+                if (book.GetEntry($"xl/worksheets/sheet{i}.xml") is not { Length: > 512 })
+                    throw new InvalidDataException("验收报告缺少工作表。");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook");
         ExitCode = 0;
         Close();
     }
