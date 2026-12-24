@@ -999,6 +999,11 @@ code {
     display: none;
   }
 }
+@media (max-height: 830px) {
+  .side-info {
+    display: none;
+  }
+}
 @media (max-height: 760px) {
   header {
     height: 49px;

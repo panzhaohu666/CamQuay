@@ -28,6 +28,7 @@ internal sealed class MainWindow : Form
 {
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
     private readonly SemaphoreSlim input = new(1);
+    private readonly PreviewHost previews = new();
     private bool demo;
     private long? modeRequest;
     private readonly bool smoke;
@@ -98,7 +99,11 @@ internal sealed class MainWindow : Form
         settings.IsPasswordAutosaveEnabled = false;
         settings.IsStatusBarEnabled = false;
         core.SetVirtualHostNameToFolderMapping(Request.Host, folder, CoreWebView2HostResourceAccessKind.Deny);
-        core.NavigationStarting += (_, e) => e.Cancel = e.Uri != Request.Entry;
+        core.NavigationStarting += (_, e) =>
+        {
+            e.Cancel = e.Uri != Request.Entry;
+            if (!e.Cancel) previews.Dispose();
+        };
         core.FrameNavigationStarting += (_, e) => e.Cancel = true;
         core.NewWindowRequested += (_, e) => e.Handled = true;
         core.DownloadStarting += (_, e) => e.Cancel = true;
@@ -126,16 +131,20 @@ internal sealed class MainWindow : Form
             while (await process.StandardOutput.ReadLineAsync() is { } line)
             {
                 if (stopping) return;
-                // 只以引擎确认的模式选择真实或虚拟网卡。
-                if (modeRequest.HasValue)
+                // 预览只允许使用本地引擎已确认的项目与设备地址。
+                using (var response = JsonDocument.Parse(line))
                 {
-                    using var response = JsonDocument.Parse(line);
                     var reply = response.RootElement;
-                    if (reply.GetProperty("id").GetInt64() == modeRequest &&
-                        reply.TryGetProperty("ok", out var ok))
+                    if (reply.TryGetProperty("ok", out var ok))
                     {
-                        if (ok.GetBoolean()) demo = reply.GetProperty("data").GetProperty("demo").GetBoolean();
-                        modeRequest = null;
+                        if (ok.GetBoolean() && reply.TryGetProperty("data", out var data) &&
+                            data.ValueKind == JsonValueKind.Object && data.TryGetProperty("devices", out _))
+                        {
+                            demo = data.GetProperty("demo").GetBoolean();
+                            previews.Update(data);
+                        }
+                        if (modeRequest.HasValue && reply.GetProperty("id").GetInt64() == modeRequest)
+                            modeRequest = null;
                     }
                 }
                 view.CoreWebView2.PostWebMessageAsJson(line);
@@ -155,6 +164,14 @@ internal sealed class MainWindow : Form
         try
         {
             request = Request.Parse(message);
+            if (request.IsPreview)
+            {
+                if (modeRequest.HasValue && request.Action != "previewClose")
+                    throw new InvalidDataException("正在切换项目，请稍后重试。");
+                var result = await previews.Handle(request, this, demo, smoke);
+                Reply(new { id = request.Id, ok = true, data = result });
+                return;
+            }
             if (smoke && request.Action == "demo")
                 throw new InvalidDataException("自动验证仅限演示模式。");
             if (modeRequest.HasValue)
@@ -171,6 +188,8 @@ internal sealed class MainWindow : Form
                 return;
             }
             if (request.Action == "demo") modeRequest = request.Id;
+            if (request.Action is "demo" or "project" ||
+                (request.Action == "state" && request.Payload.ContainsKey("project"))) previews.Dispose();
             await input.WaitAsync();
             try
             {
@@ -185,6 +204,13 @@ internal sealed class MainWindow : Form
         catch (InvalidDataException ex) when (request != null)
         {
             Reply(new { id = request.Id, ok = false, error = ex.Message });
+        }
+        catch (Exception ex) when (request?.IsPreview == true &&
+            ex is OperationCanceledException or IOException or UnauthorizedAccessException or
+                  System.Runtime.InteropServices.ExternalException or HttpRequestException or ObjectDisposedException)
+        {
+            var messageText = request.Action == "captureFrame" ? "截图无法保存，请检查文件和目录权限。" : "预览已中断，请检查连接并重新播放。";
+            Reply(new { id = request.Id, ok = false, error = messageText });
         }
         catch (Exception ex)
         {
@@ -277,7 +303,7 @@ internal sealed class MainWindow : Form
             })()
             """);
         if (sidebarFits != "true") throw new InvalidOperationException("监测工作台侧栏内容超出可用宽度。");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-monitor.png");
         await Click("button[data-stop-monitor]", "停止监测");
         await Click("button[data-nav-inventory]", "查看监测后的台账");
         await Click("button[data-manage-groups]", "管理分组");
@@ -291,7 +317,21 @@ internal sealed class MainWindow : Form
             """);
         await Click("dialog[open] .actions button.primary", "确认整组改名");
         await WaitFor("""!!document.querySelector('td[title="验证新分组"]')""", "检查更新后的分组");
-        File.WriteAllText("smoke.txt", "OK: demo inventory, simulated login, discovery, monitoring and regrouping");
+        await Click("button[data-nav-video]", "打开视频预览");
+        await WaitFor("document.querySelectorAll('[data-live-frame]').length === 4", "四路演示画面");
+        await Capture("CamQuay-preview.png");
+        await Click("button[data-tile-3]", "选择第三路");
+        await Click("button[data-single]", "单画面");
+        await Click("button[data-stream]", "切换辅码流");
+        await WaitFor("document.querySelectorAll('[data-live-frame]').length === 1 && document.querySelector('[data-tile-3] canvas').width === 480", "第三路辅码流");
+        await Click("button[data-capture]", "本地演示截图");
+        await WaitFor("!!document.querySelector('[data-saved]')", "截图保存");
+        using (var image = Image.FromFile("CamQuay-frame.jpg"))
+            if (image.Width != 480 || image.Height != 270)
+                throw new InvalidDataException("截图与选中画面的分辨率不符。");
+        await Click("button[data-stop-video]", "停止预览");
+        await WaitFor("!document.querySelector('[data-live-frame]')", "释放预览");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop");
         ExitCode = 0;
         Close();
     }
@@ -309,6 +349,7 @@ internal sealed class MainWindow : Form
     protected override void OnFormClosed(FormClosedEventArgs e)
     {
         stopping = true;
+        previews.Dispose();
         if (engine is not null)
         {
             if (!engine.HasExited)

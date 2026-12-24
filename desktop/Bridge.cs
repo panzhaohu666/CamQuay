@@ -91,6 +91,45 @@ internal sealed record Adapter(
     }
 }
 
+internal sealed record PreviewTarget(long Project, long Device, string Ip, int Port);
+
+// Only an engine snapshot can establish the inventory allowed for HTTPS preview.
+internal sealed class PreviewInventory
+{
+    private readonly HashSet<PreviewTarget> targets = [];
+
+    internal void Update(JsonElement snapshot)
+    {
+        targets.Clear();
+        if (snapshot.GetProperty("demo").GetBoolean()) return;
+        var project = snapshot.GetProperty("project").GetInt64();
+        foreach (var row in snapshot.GetProperty("devices").EnumerateArray())
+        {
+            if (row.GetProperty("https").GetBoolean())
+                targets.Add(new(project, row.GetProperty("id").GetInt64(), row.GetProperty("ip").GetString()!,
+                    row.GetProperty("port").GetInt32()));
+        }
+    }
+
+    internal bool Contains(PreviewTarget target) => targets.Contains(target);
+
+    internal PreviewTarget Confirm(JsonObject payload)
+    {
+        const string invalid = "请重新选择本项目已启用 HTTPS 的设备，核对地址并确认授权。";
+        if (payload.Count != 7 || payload["confirmed"] is not JsonValue confirm ||
+            !confirm.TryGetValue<bool>(out var yes) || !yes ||
+            payload["demo"] is not JsonValue demo || !demo.TryGetValue<bool>(out var simulation) || simulation ||
+            payload["https"] is not JsonValue https || !https.TryGetValue<bool>(out var tls) || !tls ||
+            payload["project"] is not JsonValue p || !p.TryGetValue<long>(out var project) ||
+            payload["device"] is not JsonValue d || !d.TryGetValue<long>(out var device) ||
+            payload["ip"] is not JsonValue addr || !addr.TryGetValue<string>(out var ip) ||
+            payload["port"] is not JsonValue number || !number.TryGetValue<int>(out var port))
+            throw new InvalidDataException(invalid);
+        var target = new PreviewTarget(project, device, ip, port);
+        return Contains(target) ? target : throw new InvalidDataException(invalid);
+    }
+}
+
 internal sealed record Request(long Id, string Action, JsonObject Payload)
 {
     internal const string Host = "camquay.local";
@@ -110,6 +149,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                 obj["action"] is JsonValue verb && verb.TryGetValue<string>(out var action) &&
                 action is "state" or "project" or "save" or "remove" or "group" or "plan" or "check"
                     or "regroup" or "refresh" or "interfaces" or "discover"
+                    or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload && (action != "login" || obj.Count == 3))
                 return new Request(id, action, payload);
@@ -125,6 +165,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         Func<string, int, (string Username, string Password)?>? requestLogin = null,
         bool? currentDemo = null)
     {
+        if (IsPreview) throw new InvalidDataException("视频预览仅由桌面端处理。");
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
@@ -144,7 +185,9 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
     }
 
-    private T Field<T>(string key, string error) =>
+    internal bool IsPreview => Action is "previewOpen" or "previewClose" or "previewFrame" or "captureFrame";
+
+    internal T Field<T>(string key, string error) =>
         Payload[key] is JsonValue node && node.TryGetValue<T>(out var value) && value is not null
             ? value : throw new InvalidDataException(error);
 

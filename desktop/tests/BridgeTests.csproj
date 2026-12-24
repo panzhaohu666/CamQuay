@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../Bridge.cs" />
+    <Compile Include="../JpegFeed.cs" />
   </ItemGroup>
 </Project>

@@ -6,6 +6,7 @@ void Check(bool condition, string message)
     if (!condition) throw new Exception(message);
 }
 
+PreviewTests.Run();
 var key = $"CamQuay-tests-{Guid.NewGuid():N}";
 using (var one = Engine.SingleInstance(key))
 using (var two = Engine.SingleInstance(key))
@@ -157,6 +158,7 @@ var eligible = Adapter.Eligible([
 Check(eligible.Length == 2 && eligible[0].Ip == "192.0.2.1" && eligible[1].Ip == "192.0.2.2",
     "应排除无效地址、按名称排序并去重");
 Console.WriteLine("Bridge checks passed.");
+await JpegFeedTests.Run();
 
 if (args.Length == 1)
 {

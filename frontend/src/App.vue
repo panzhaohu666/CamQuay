@@ -10,6 +10,7 @@ import {
   Network,
   Radio,
   Activity,
+  Video,
   Folders,
   Cctv,
   ShieldCheck,
@@ -40,6 +41,7 @@ import Logo from './Logo.vue'
 import LoginPreview from './LoginPreview.vue'
 import DiscoveryPanel from './DiscoveryPanel.vue'
 import MonitorPanel from './MonitorPanel.vue'
+import VideoPanel from './VideoPanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -105,6 +107,7 @@ const menu = [
   { key: 'inventory', name: '设备台账', icon: Cctv },
   { key: 'discover', name: '设备发现', icon: Radio },
   { key: 'monitor', name: '定时监测', icon: Activity },
+  { key: 'video', name: '视频预览', icon: Video },
   { key: 'plan', name: 'IP 规划', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
   { key: 'report', name: '交付报告', icon: ClipboardList },
@@ -113,6 +116,7 @@ const headings: Record<Page, string> = {
   inventory: '管理设备清单，按需检查连接与设备信息。',
   discover: '在已授权的本地网络发现设备，核对后再加入台账。',
   monitor: '按固定名单定时检查设备，跟踪在线状态变化。',
+  video: '选择画面后可更换设备、切换码流或保存截图。',
   plan: '依据台账顺序规划地址，只生成预览。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
   report: '导出设备清单与最近一次检查结果。',
@@ -190,6 +194,7 @@ onMounted(() => mutate('state'))
         :data-nav-inventory="item.key === 'inventory' ? '' : undefined"
         :data-nav-discover="item.key === 'discover' ? '' : undefined"
         :data-nav-monitor="item.key === 'monitor' ? '' : undefined"
+        :data-nav-video="item.key === 'video' ? '' : undefined"
         :disabled="locked && !(monitor.running && item.key === 'monitor')"
         :class="{ active: page === item.key }"
         @click="navigate(item.key)"
@@ -219,7 +224,7 @@ onMounted(() => mutate('state'))
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.3.0</small>
+        <CircleHelp />使用说明 <small class="right">v0.4.0</small>
       </button>
     </aside>
     <section class="body">
@@ -261,7 +266,7 @@ onMounted(() => mutate('state'))
           <FlaskConical />{{ data.demo ? '退出演示' : '体验演示' }}
         </button>
       </header>
-      <main :inert="monitor.running && page !== 'monitor'">
+      <main :inert="monitor.running && page !== 'monitor' && page !== 'video'">
         <div class="heading">
           <div>
             <h1>{{ menu.find((m) => m.key === page)?.name }}</h1>
@@ -455,6 +460,7 @@ onMounted(() => mutate('state'))
           :monitor="monitor"
           @inventory="navigate('inventory')"
         />
+        <VideoPanel v-else-if="page === 'video'" :snapshot="data" :selected="selected" />
         <div class="panel tool-page" v-else-if="page === 'plan'">
           <div class="panel-title">
             <Network />
@@ -722,9 +728,7 @@ onMounted(() => mutate('state'))
               <template v-if="ungroup">这些设备将移至「未分组」。</template>
               <template v-else-if="groupSizes.has(destination)"
                 >合并到「{{ destination }}」后，该组将有
-                {{
-                  (groupSizes.get(source) || 0) + (groupSizes.get(destination) || 0)
-                }}
+                {{ (groupSizes.get(source) || 0) + (groupSizes.get(destination) || 0) }}
                 台设备。</template
               >
               <template v-else
@@ -736,7 +740,7 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.3.0 · MIT</small>
+              <small>v0.4.0 · MIT</small>
             </div>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
@@ -748,6 +752,10 @@ onMounted(() => mutate('state'))
             <p>
               在台账勾选 1 至 100
               台设备，进入「定时监测」确认名单。切换项目、切换演示模式或关闭程序会停止监测。
+            </p>
+            <p>
+              在「视频预览」选择画面后点播放，填写本机台账中对应设备的 HTTPS MJPEG 或 JPEG
+              路径。截图含设备信息，请妥善保管。离开预览页会停止播放。
             </p>
             <p>
               需要账号时，点击设备行的「登录读取」。请确认设备支持 HTTPS，证书受系统信任并匹配设备

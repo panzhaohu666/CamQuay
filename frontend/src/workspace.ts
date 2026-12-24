@@ -10,7 +10,7 @@ import {
   type Status,
 } from './inventory.ts'
 
-export type Page = 'inventory' | 'discover' | 'monitor' | 'plan' | 'history' | 'report'
+export type Page = 'inventory' | 'discover' | 'monitor' | 'video' | 'plan' | 'history' | 'report'
 type Dialog =
   | 'edit'
   | 'login'
