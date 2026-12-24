@@ -9,7 +9,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from core import onvif, reports
+from core import adapters, onvif, reports
 from core.acceptance import Acceptance
 from core.configuration import Configurator, result as config_result
 from core.network_flow import NetworkChange
@@ -94,6 +94,7 @@ class Engine:
         self.path = Path(path)
         self.db = None
         self.local_project = 1
+        self.disabled_adapters = {}
         self._switch(demo)
 
     def close(self):
@@ -104,9 +105,14 @@ class Engine:
         if demo:
             db = Store(":memory:")
             key = db.create_project("云岭科技园")
-            db.save(key, list(example_devices()))
+            ids = db.save(key, list(example_devices()))
+            brands = ("hikvision", "dahua", "uniview", "generic")
+            self.demo_brands = {k: brands[i % len(brands)] for i, k in enumerate(ids)}
             db.record(key, [sample_result(r) for r in db.devices(key) if r["id"] % 20])
         else:
+            self.disabled_adapters = {
+                k: v for k, v in self.disabled_adapters.items() if not k[0]
+            }
             self.path.parent.mkdir(parents=True, exist_ok=True)
             db = Store(self.path)
             key = self.local_project
@@ -117,12 +123,66 @@ class Engine:
         self.acceptance = Acceptance()
 
     def snapshot(self):
-        return dict(
+        return self._inventory_profiles()[0]
+
+    def _inventory_profiles(self):
+        devices = self.db.devices(self.project)
+        evidence = (
+            self.demo_brands
+            if self.demo
+            else self.db.manufacturers(self.project, devices)
+        )
+        disabled = self.disabled_adapters.get((self.demo, self.project), set())
+        matches = []
+        for row in devices:
+            match = adapters.identify(
+                row, evidence.get(row["id"], ""), disabled, self.demo
+            )
+            matches.append(match)
+            if not self.demo and row["https"] and match["source"] == "reported":
+                row["adapter"] = match["key"]
+        snapshot = dict(
             demo=self.demo,
             project=self.project,
             projects=self.db.projects(),
-            devices=self.db.devices(self.project),
+            devices=devices,
         )
+        return snapshot, matches
+
+    def _adapters(self, p, change):
+        fields = {"project", "demo"}
+        if change:
+            fields.update(("key", "enabled"))
+        if (
+            not isinstance(p, dict)
+            or set(p) != fields
+            or type(p["project"]) is not int
+            or p["project"] != self.project
+            or p["demo"] is not self.demo
+        ):
+            raise ValueError("项目或运行模式已改变，请重新读取品牌规则")
+        disabled = self.disabled_adapters.setdefault((self.demo, self.project), set())
+        if change:
+            if (
+                p["key"] not in ("hikvision", "dahua", "uniview")
+                or type(p["enabled"]) is not bool
+            ):
+                raise ValueError("请选择有效的品牌规则和开关状态")
+            if p["enabled"]:
+                disabled.discard(p["key"])
+            else:
+                disabled.add(p["key"])
+            self.acceptance.clear()
+        snapshot, matches = self._inventory_profiles()
+        result = dict(
+            project=self.project,
+            demo=self.demo,
+            profiles=adapters.profiles(disabled),
+            rows=matches,
+        )
+        if change:
+            result["snapshot"] = snapshot
+        return result
 
     def _selection(self, ids):
         by_id = {row["id"]: row for row in self.db.devices(self.project)}
@@ -320,10 +380,20 @@ class Engine:
         if export:
             return self.acceptance.export(self.snapshot(), p)
         selected = self._selection(p["ids"])
-        return self.acceptance.analyze(self.snapshot(), selected, p, example_devices)
+        snapshot, matches = self._inventory_profiles()
+        report = self.acceptance.analyze(snapshot, selected, p, example_devices)
+        by_id = {match["id"]: match for match in matches}
+        for row in report["rows"]:
+            match = by_id[row["id"]]
+            row.update(
+                brand=match["brand"], brandSource=adapters.SOURCES[match["source"]]
+            )
+        return report
 
     def handle(self, action, p, notify=lambda event: None):
         db, project = self.db, self.project
+        if action in ("adapters", "setAdapter"):
+            return self._adapters(p, action == "setAdapter")
         if action in ("acceptance", "acceptanceExport"):
             return self._delivery(p, action == "acceptanceExport")
         if action in (

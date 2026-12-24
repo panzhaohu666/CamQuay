@@ -11,6 +11,7 @@ import {
   Radio,
   Activity,
   Video,
+  Layers,
   SlidersHorizontal,
   Folders,
   Cctv,
@@ -46,6 +47,7 @@ import VideoPanel from './VideoPanel.vue'
 import ConfigPanel from './ConfigPanel.vue'
 import NetworkPanel from './NetworkPanel.vue'
 import AcceptancePanel from './AcceptancePanel.vue'
+import AdaptersPanel from './AdaptersPanel.vue'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -72,6 +74,8 @@ const {
   monitor,
   monitorPaused,
   acceptance,
+  adapters,
+  selectAdapters,
   locked,
   canNavigate,
   configuring,
@@ -113,6 +117,7 @@ const menu = [
   { key: 'discover', name: '设备发现', icon: Radio },
   { key: 'monitor', name: '定时监测', icon: Activity },
   { key: 'video', name: '视频预览', icon: Video },
+  { key: 'adapters', name: '品牌适配', icon: Layers },
   { key: 'config', name: '批量配置', icon: SlidersHorizontal },
   { key: 'plan', name: '网络配置', icon: Network },
   { key: 'history', name: '检查记录', icon: History },
@@ -123,6 +128,7 @@ const headings: Record<Page, string> = {
   discover: '在已授权的本地网络发现设备，核对后再加入台账。',
   monitor: '按固定名单定时检查设备，跟踪在线状态变化。',
   video: '选择画面后可更换设备、切换码流或保存截图。',
+  adapters: '离线分析全项目，点击品牌卡片筛选设备。停用的品牌改用通用 ONVIF 规则。',
   config: '先预检当前配置，确认后逐台写入并回读验证。',
   plan: '按台账顺序规划连续地址，或为单台设备预检并修改静态 IPv4。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
@@ -201,6 +207,7 @@ onMounted(() => mutate('state'))
         :data-nav-discover="item.key === 'discover' ? '' : undefined"
         :data-nav-monitor="item.key === 'monitor' ? '' : undefined"
         :data-nav-video="item.key === 'video' ? '' : undefined"
+        :data-nav-adapters="item.key === 'adapters' ? '' : undefined"
         :data-nav-config="item.key === 'config' ? '' : undefined"
         :data-nav-plan="item.key === 'plan' ? '' : undefined"
         :data-nav-report="item.key === 'report' ? '' : undefined"
@@ -239,7 +246,7 @@ onMounted(() => mutate('state'))
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.7.0</small>
+        <CircleHelp />使用说明 <small class="right">v0.8.0</small>
       </button>
     </aside>
     <section class="body">
@@ -546,6 +553,14 @@ onMounted(() => mutate('state'))
             <button @click="navigate('inventory')">前往设备台账</button>
           </div>
         </div>
+        <AdaptersPanel
+          v-else-if="page === 'adapters'"
+          :ui="adapters"
+          :locked="locked"
+          :demo="data.demo"
+          :total="data.devices.length"
+          @select="selectAdapters"
+        />
         <AcceptancePanel
           v-else
           :ui="acceptance"
@@ -709,7 +724,7 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.7.0 · MIT</small>
+              <small>v0.8.0 · MIT</small>
             </div>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
@@ -725,6 +740,11 @@ onMounted(() => mutate('state'))
             <p>
               在「视频预览」选择画面后点播放，填写本机台账中对应设备的 HTTPS MJPEG 或 JPEG
               路径。截图含设备信息，请妥善保管。离开预览页会停止播放。
+            </p>
+            <p>
+              「品牌适配」离线分析全项目，暂时停止定时监测，离开后恢复。品牌开关按项目独立生效，关闭程序后重置，演示开关在退出演示后重置。
+              仅当正式 HTTPS
+              设备最近一次检查成功、自报品牌已识别且与型号无冲突、对应规则已启用时，才可在预览窗口手动填入参考路径。型号推断仅供参考，具体路径请核对设备说明书。
             </p>
             <p>
               在台账勾选 1 至 20 台设备，进入「批量配置」调整设备名称、手动时钟、OSD

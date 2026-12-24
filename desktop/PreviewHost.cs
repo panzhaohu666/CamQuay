@@ -64,10 +64,12 @@ internal sealed class PreviewHost : IDisposable
         {
             var target = inventory.Confirm(payload);
             if (channels.Count >= 4) throw new InvalidDataException("最多同时预览 4 路画面。");
-            using var dialog = new PreviewDialog(target);
+            var template = inventory.Template(target);
+            using var dialog = new PreviewDialog(target, template);
             var options = dialog.Prompt(owner);
             if (options == null) return null;
-            if (!inventory.Contains(target) || channels.Count >= 4) throw new InvalidDataException(invalid);
+            if (!inventory.Contains(target) || inventory.Template(target) != template || channels.Count >= 4)
+                throw new InvalidDataException(invalid);
             channels.Add(++serial, new Channel(target, options));
             return new { session = serial, hasSub = options.SubPath != null };
         }

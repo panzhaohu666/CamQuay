@@ -140,7 +140,7 @@ internal sealed class MainWindow : Form
                         if (ok.GetBoolean() && reply.TryGetProperty("data", out var data) &&
                             data.ValueKind == JsonValueKind.Object)
                         {
-                            // A verified IP change returns the updated inventory with the result.
+                            // Verified IP changes and brand rule updates include a fresh inventory.
                             var state = data.TryGetProperty("snapshot", out var snapshot) ? snapshot : data;
                             if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out _))
                             {
@@ -399,14 +399,26 @@ internal sealed class MainWindow : Form
         await WaitFor("!!document.querySelector('[data-acceptance-ready]')", "健康检查");
         await Click("button[data-demo-baseline]", "载入演示基准");
         await WaitFor("!!document.querySelector('[data-baseline-demo]')", "配置对比");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-acceptance.png");
         await Click("button[data-export-acceptance]", "导出演示验收报告");
         await WaitFor("!!document.querySelector('[data-acceptance-exported]')", "验收报告已保存");
         using (var book = System.IO.Compression.ZipFile.OpenRead("CamQuay-acceptance.xlsx"))
             for (int i = 1; i <= 3; i++)
                 if (book.GetEntry($"xl/worksheets/sheet{i}.xml") is not { Length: > 512 })
                     throw new InvalidDataException("验收报告缺少工作表。");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook");
+        await Click("button[data-nav-adapters]", "品牌适配");
+        await WaitFor("!!document.querySelector('[data-adapters-ready][data-adapter-count=\"100\"]')", "演示品牌列表");
+        await Capture("CamQuay-preview.png");
+        const string toggle = "button[data-toggle-adapter=hikvision]";
+        await Click(toggle + "[aria-checked=true]", "停用海康威视规则");
+        await WaitFor("!!document.querySelector('[data-adapters-ready] button[data-toggle-adapter=hikvision][aria-checked=false]')", "品牌规则已停用");
+        await Click(toggle, "启用海康威视规则");
+        await WaitFor("!!document.querySelector('[data-adapters-ready] button[data-toggle-adapter=hikvision][aria-checked=true]')", "品牌规则已启用");
+        await Click("button[data-filter-adapter=hikvision]", "筛选海康威视演示设备");
+        await WaitFor("!!document.querySelector('[data-adapters-ready][data-adapter-count=\"25\"]')", "核对品牌筛选数量");
+        await Click("button[data-select-adapters]", "勾选筛选结果并返回台账");
+        await WaitFor("!!document.querySelector('tbody tr:first-child input[data-select-device]:checked')", "台账已勾选对应设备");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, brand rules, toggle, filter and inventory selection");
         ExitCode = 0;
         Close();
     }

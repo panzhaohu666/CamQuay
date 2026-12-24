@@ -18,6 +18,8 @@ from xml.sax.saxutils import escape
 from defusedxml import ElementTree as xml
 from defusedxml.common import DefusedXmlException
 
+from .adapters import manufacturer
+
 NS = "http://www.onvif.org/ver10/device/wsdl"
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
 OASIS = "http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-"
@@ -99,20 +101,33 @@ def _response(response, result, username, password):
         return dict(
             result, detail=f"HTTP {status} · 响应格式错误，请确认端口提供 ONVIF 服务"
         )
-    if root.tag != f"{{{SOAP}}}Envelope":
+    if root.tag != f"{{{SOAP}}}Envelope" or len(root.findall(f"{{{SOAP}}}Body")) != 1:
         return dict(result, detail="未收到 SOAP 1.2 响应，请核对 ONVIF 服务端口")
     fault = root.find(f"{{{SOAP}}}Body/{{{SOAP}}}Fault")
     if fault is not None:
         return dict(result, detail=_fault_detail(fault))
     if status != 200:
         return dict(result, detail=f"HTTP {status} · 设备未能处理 ONVIF 请求")
-    info = root.find(f"{{{SOAP}}}Body/{{{NS}}}GetDeviceInformationResponse")
-    if info is None:
+    responses = root.findall(f"{{{SOAP}}}Body/{{{NS}}}GetDeviceInformationResponse")
+    if len(responses) != 1:
         return dict(result, detail="未返回 ONVIF 设备信息，请检查服务兼容性")
-    fields = {"model": "Model", "serial": "SerialNumber", "firmware": "FirmwareVersion"}
+    info = responses[0]
+    fields = {
+        "model": "Model",
+        "serial": "SerialNumber",
+        "firmware": "FirmwareVersion",
+        "manufacturer": "Manufacturer",
+    }
     values = {}
     for key, tag in fields.items():
-        value = info.findtext(f"{{{NS}}}{tag}", "").strip()
+        nodes = info.findall(f"{{{NS}}}{tag}")
+        if len(nodes) > 1 or (nodes and len(nodes[0])):
+            return dict(result, detail="设备信息字段重复或格式无效，请核对 ONVIF 服务")
+        value = (nodes[0].text or "").strip() if nodes else ""
+        if key == "manufacturer" and value:
+            # Store only the local rule key, never free-form manufacturer text.
+            values[key] = manufacturer(value)
+            continue
         if value and len(value) <= 128 and value.isprintable():
             if username and any(
                 secret and (secret == value or (len(secret) >= 4 and secret in value))

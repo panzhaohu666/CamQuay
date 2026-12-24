@@ -677,3 +677,226 @@ test('拒绝范围错误、凭据异常及损坏的分析结果，导出错误�
     assert.doesNotMatch(review.error, /私密路径/)
   }
 })
+
+function adaptersReply(ui, disabled = '') {
+  const { project, demo, devices } = ui.data.value
+  const profiles = ['hikvision', 'dahua', 'uniview', 'generic'].map((key) => ({
+    key,
+    name: key,
+    enabled: key !== disabled,
+    description: '设备接入建议',
+  }))
+  return {
+    project,
+    demo,
+    profiles,
+    rows: devices
+      .map(({ id }, i) => {
+        const key = profiles[i % 3].key
+        return {
+          id,
+          brand: key,
+          advice: '核对服务',
+          key: key === disabled ? 'generic' : key,
+          source: key === disabled ? 'disabled' : demo ? 'demo' : i % 3 ? 'model' : 'reported',
+        }
+      })
+      .reverse(),
+  }
+}
+
+test('品牌页分析全项目，按设备 ID 关联，过滤结果带回台账并替换原勾选', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.query.value = '门厅'
+  ui.zone.value = '东区'
+  ui.status.value = 'unknown'
+  await nextTick()
+  ui.ids.value = [8]
+  const origin = JSON.stringify(ui.data.value)
+  replies.push({ ok: true, data: adaptersReply(ui) })
+  ui.navigate('adapters')
+  assert.deepEqual(requests.at(-1), { action: 'adapters', payload: { project: 4, demo: false } })
+  await settle()
+  const a = ui.adapters
+  assert.deepEqual(
+    a.filtered.map((r) => r.device.id),
+    [7, 8],
+  )
+  assert.equal(a.filtered[0].brand, 'hikvision')
+  assert.deepEqual(
+    a.profiles.map((p) => p.count),
+    [1, 1, 0, 0],
+  )
+  a.query = 'cq-3'
+  a.source = 'reported'
+  assert.equal(a.filtered.length, 1)
+  a.profile = 'dahua'
+  ui.selectAdapters()
+  assert.equal(ui.page.value, 'adapters')
+  assert.deepEqual(ui.ids.value, [8])
+  a.source = ''
+  a.query = '192.0.2.8'
+  assert.equal(a.filtered[0].device.name, '门厅')
+  a.query = '园区'
+  a.profile = 'hikvision'
+  ui.selectAdapters()
+  await nextTick()
+  assert.equal(ui.page.value, 'inventory')
+  assert.equal(ui.query.value + ui.zone.value + ui.status.value, '')
+  assert.deepEqual(ui.ids.value, [7])
+  assert.equal(ui.filtered.value.length, 2)
+  assert.equal(a.filtered.length, 0)
+  assert.equal(JSON.stringify(ui.data.value), origin)
+})
+
+test('品牌开关只发规则键与项目，互斥并回读全量结果，通用规则不允许停用', async () => {
+  const ui = workspace()
+  ui.data.value = inventory({ demo: true })
+  const a = ui.adapters
+  replies.push({ ok: true, data: adaptersReply(ui) })
+  ui.navigate('adapters')
+  assert.equal(ui.locked.value, true)
+  ui.navigate('inventory')
+  assert.equal(ui.page.value, 'adapters')
+  await settle()
+  const n = requests.length
+  await a.toggle('generic')
+  await a.toggle('invalid')
+  assert.equal(requests.length, n)
+  replies.push({ ok: true, data: { ...adaptersReply(ui, 'hikvision'), snapshot: { devices: [] } } })
+  const result = a.toggle('hikvision')
+  assert.equal(ui.locked.value, true)
+  ui.show('project')
+  ui.selectAdapters()
+  assert.equal(ui.modal.value, '')
+  assert.equal(ui.page.value, 'adapters')
+  await a.toggle('dahua')
+  await result
+  assert.equal(requests.length, n + 1)
+  assert.deepEqual(requests.at(-1), {
+    action: 'setAdapter',
+    payload: { project: 4, demo: true, key: 'hikvision', enabled: false },
+  })
+  assert.deepEqual(
+    a.profiles.map((p) => p.count),
+    [0, 1, 0, 1],
+  )
+  assert.equal(a.filtered[0].source, 'disabled')
+  assert.equal(ui.data.value.devices.length, 2)
+  assert.equal('snapshot' in a.result, false)
+  replies.push({ ok: true, data: adaptersReply(ui) })
+  await a.toggle('hikvision')
+  assert.equal(requests.at(-1).payload.enabled, true)
+  assert.equal(a.filtered[0].source, 'demo')
+  assert.equal(ui.locked.value, false)
+})
+
+test('项目、名单、模式或页面改变后忽略迟到的适配结果', async () => {
+  for (const change of [
+    (ui) => ui.data.value.project++,
+    (ui) => {
+      ui.data.value.demo = true
+    },
+    (ui) => {
+      ui.data.value.devices[0].model = '修改'
+    },
+    (ui) => {
+      ui.page.value = 'history'
+    },
+  ]) {
+    const ui = workspace()
+    ui.data.value = inventory()
+    replies.push({ ok: true, data: adaptersReply(ui) })
+    ui.navigate('adapters')
+    change(ui)
+    await settle()
+    assert.equal(ui.adapters.filtered.length, 0)
+    assert.equal(ui.locked.value, false)
+  }
+})
+
+test('拒绝不完整、品牌范围不符或设备重复的适配结果，失败不回显原始错误', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  replies.push({ ok: false, error: '敏感路径' })
+  ui.navigate('adapters')
+  await settle()
+  const a = ui.adapters
+  assert.ok(a.error)
+  assert.doesNotMatch(a.error, /敏感路径/)
+  for (const change of [
+    (x) => x.project++,
+    (x) => {
+      x.demo = true
+    },
+    (x) => x.rows.pop(),
+    (x) => x.profiles.pop(),
+    (x) => {
+      x.profiles[3].enabled = false
+    },
+    (x) => {
+      x.profiles[0].enabled = false
+    },
+    (x) => {
+      x.profiles[0].key = 'generic'
+    },
+    (x) => {
+      x.rows[0].source = 'other'
+    },
+    (x) => {
+      x.rows[0].id = x.rows[1].id
+    },
+    (x) => {
+      x.rows[0].id = 42
+    },
+    (x) => {
+      x.rows[0].advice = null
+    },
+    (x) => {
+      x.rows[0].key = 'other'
+    },
+  ]) {
+    const result = adaptersReply(ui)
+    change(result)
+    replies.push({ ok: true, data: result })
+    await a.load()
+    assert.equal(a.filtered.length, 0)
+    assert.ok(a.error)
+  }
+  replies.push({ ok: true, data: adaptersReply(ui) }, { ok: true, data: adaptersReply(ui) })
+  await a.load()
+  await a.toggle('dahua')
+  assert.ok(a.error)
+  assert.equal(a.filtered.length, 0)
+  ui.data.value.devices = []
+  replies.push({ ok: true, data: adaptersReply(ui) })
+  await a.load()
+  assert.equal(a.error, '')
+  assert.equal(a.profiles.length, 4)
+  assert.equal(a.filtered.length, 0)
+  ui.selectAdapters()
+  assert.equal(ui.page.value, 'adapters')
+})
+
+test('品牌页暂停监测，离开后恢复原定时名单', async (t) => {
+  const ui = workspace()
+  t.after(() => ui.monitor.stop())
+  ui.data.value = inventory()
+  ui.ids.value = [7]
+  ui.monitor.preview()
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.confirm()
+  replies.push({ ok: true, data: adaptersReply(ui) })
+  ui.navigate('adapters')
+  await settle()
+  await ui.monitor.refresh()
+  assert.equal(ui.monitor.active, true)
+  assert.equal(ui.monitorPaused.value, true)
+  assert.equal(requests.at(-1).action, 'adapters')
+  ui.navigate('inventory')
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.refresh()
+  assert.equal(requests.at(-1).action, 'refresh')
+  assert.equal(ui.monitor.rounds, 2)
+})

@@ -1,5 +1,6 @@
 """Local, project-scoped device inventory and check history."""
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -81,6 +82,12 @@ def _take(devices, key):
     if item is None:
         raise ValueError("设备不存在于本项目或被重复选择")
     return item
+
+
+def _identity(row):
+    # Keep the raw serial number out of the historical summary.
+    fields = [row[k] for k in ("ip", "port", "https", "model", "serial")]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
 
 
 class Store:
@@ -222,7 +229,11 @@ class Store:
                         UPDATE devices SET status=:status, checked=:checked, detail=:detail,
                             model=:model, serial=:serial, firmware=:firmware WHERE id=:id
                     """, item)
-                    summary.append({k: item[k] for k in ("id", "name", "ip", "status", "detail")})
+                    entry = {k: item[k] for k in ("id", "name", "ip", "status", "detail")}
+                    brand = result.get("manufacturer")
+                    if status == "online" and brand in ("hikvision", "dahua", "uniview", "generic"):
+                        entry.update(manufacturer=brand, identity=_identity(item))
+                    summary.append(entry)
 
             task = self._db.execute(
                 "INSERT INTO tasks(project, time, results) VALUES (?, ?, ?)",
@@ -235,9 +246,34 @@ class Store:
             """, (project,))
             return task
 
-    def history(self, project):
+    def _history(self, project):
         self._require_project(project)
         rows = self._db.execute("""
             SELECT id, time, results FROM tasks WHERE project = ? ORDER BY id DESC LIMIT 30
         """, (project,))
-        return [dict(r, results=json.loads(r["results"])) for r in rows]
+        for row in rows:
+            yield dict(row, results=json.loads(row["results"]))
+
+    def history(self, project):
+        tasks = list(self._history(project))
+        for task in tasks:
+            for entry in task["results"]:
+                entry.pop("identity", None)
+                entry.pop("manufacturer", None)
+        return tasks
+
+    def manufacturers(self, project, devices):
+        """Only the latest check of the same device can supply a manufacturer."""
+        pending = {row["id"]: row for row in devices if row["status"] == "online"}
+        found = {}
+        if pending:
+            for task in self._history(project):
+                for entry in task["results"]:
+                    row = pending.pop(entry["id"], None)
+                    if (row and entry.get("manufacturer") and entry["status"] == "online"
+                            and task["time"] == row["checked"]
+                            and entry.get("identity") == _identity(row)):
+                        found[row["id"]] = entry["manufacturer"]
+                if not pending:
+                    break
+        return found

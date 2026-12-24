@@ -94,10 +94,32 @@ internal sealed record Adapter(
 
 internal sealed record PreviewTarget(long Project, long Device, string Ip, int Port);
 
+internal sealed class SnapshotTemplate(string name, Func<int, string> format)
+{
+    private static readonly SnapshotTemplate Hikvision = new("海康威视",
+        channel => $"/ISAPI/Streaming/channels/{channel}01/picture");
+    private static readonly SnapshotTemplate Dahua = new("大华",
+        channel => $"/cgi-bin/snapshot.cgi?channel={channel}");
+    private static readonly SnapshotTemplate Uniview = new("宇视",
+        channel => $"/LAPI/V1.0/Channels/{channel}/Media/Video/Streams/0/Snapshot");
+
+    internal static SnapshotTemplate? FromKey(string? key) => key switch
+    {
+        "hikvision" => Hikvision,
+        "dahua" => Dahua,
+        "uniview" => Uniview,
+        _ => null
+    };
+
+    internal string Name => name;
+    internal string? ForEmptyField(int channel, string current) =>
+        current.Length == 0 && channel is >= 1 and <= 64 ? format(channel) : null;
+}
+
 // Only an engine snapshot can establish the inventory allowed for HTTPS preview and configuration.
 internal sealed class PreviewInventory
 {
-    private readonly HashSet<PreviewTarget> targets = [];
+    private readonly Dictionary<PreviewTarget, SnapshotTemplate?> targets = [];
 
     internal void Update(JsonElement snapshot)
     {
@@ -106,13 +128,16 @@ internal sealed class PreviewInventory
         var project = snapshot.GetProperty("project").GetInt64();
         foreach (var row in snapshot.GetProperty("devices").EnumerateArray())
         {
-            if (row.GetProperty("https").GetBoolean())
-                targets.Add(new(project, row.GetProperty("id").GetInt64(), row.GetProperty("ip").GetString()!,
-                    row.GetProperty("port").GetInt32()));
+            if (!row.GetProperty("https").GetBoolean()) continue;
+            var target = new PreviewTarget(project, row.GetProperty("id").GetInt64(),
+                row.GetProperty("ip").GetString()!, row.GetProperty("port").GetInt32());
+            targets[target] = row.TryGetProperty("adapter", out var key) && key.ValueKind == JsonValueKind.String
+                ? SnapshotTemplate.FromKey(key.GetString()) : null;
         }
     }
 
-    internal bool Contains(PreviewTarget target) => targets.Contains(target);
+    internal bool Contains(PreviewTarget target) => targets.ContainsKey(target);
+    internal SnapshotTemplate? Template(PreviewTarget target) => targets.GetValueOrDefault(target);
 
     internal PreviewTarget Confirm(JsonObject payload)
     {
@@ -152,11 +177,11 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                     or "regroup" or "refresh" or "interfaces" or "discover"
                     or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
                     or "configInspect" or "configApply" or "networkInspect" or "networkApply"
-                    or "acceptance" or "acceptanceExport"
+                    or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload &&
                 (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply"
-                    or "acceptance" or "acceptanceExport")
+                    or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter")
                  || obj.Count == 3))
                 return new Request(id, action, payload);
         }
@@ -176,6 +201,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
         if (Action == "login") return PrepareLogin(requestLogin);
+        if (Action is "adapters" or "setAdapter") return PrepareAdapters(currentDemo);
         if (Action is "acceptance" or "acceptanceExport") return PrepareAcceptance(chooseFile, currentDemo);
         // 文件路径完全由系统对话框决定，不接收页面传入的路径。
         Payload.Remove("path");
@@ -207,6 +233,22 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         if (Action != "interfaces" || Payload.Count != 1 || Field<bool>("demo", invalid) != currentDemo)
             throw new InvalidDataException(invalid);
         return Adapter.List(currentDemo.Value);
+    }
+
+    private string PrepareAdapters(bool? currentDemo)
+    {
+        const string invalid = "请重新核对项目、运行模式和品牌适配选项。";
+        bool change = Action == "setAdapter";
+        if (Payload.Count != (change ? 4 : 2) || Field<bool>("demo", invalid) != currentDemo ||
+            Field<long>("project", invalid) < 1)
+            throw new InvalidDataException(invalid);
+        if (change)
+        {
+            if (SnapshotTemplate.FromKey(Field<string>("key", invalid)) == null)
+                throw new InvalidDataException(invalid);
+            _ = Field<bool>("enabled", invalid);
+        }
+        return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
     }
 
     private string? PrepareAcceptance(Func<string, string, string?> chooseFile, bool? currentDemo)

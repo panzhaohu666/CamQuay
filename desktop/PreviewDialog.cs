@@ -6,17 +6,17 @@ internal sealed record PreviewOptions(string MainPath, string? SubPath, NetworkC
 
 internal sealed class PreviewDialog : Form
 {
-    private readonly TextBox mainPath = Field("主码流路径", 0);
-    private readonly TextBox subPath = Field("辅码流路径", 1);
-    private readonly TextBox username = Field("预览账号", 2);
-    private readonly TextBox password = Field("密码", 3);
+    private readonly TextBox mainPath = Field("主码流路径", 1);
+    private readonly TextBox subPath = Field("辅码流路径", 2);
+    private readonly TextBox username = Field("预览账号", 3);
+    private readonly TextBox password = Field("密码", 4);
 
     private static TextBox Field(string name, int index) => new()
     {
         Dock = DockStyle.Fill, AccessibleName = name, TabIndex = index
     };
 
-    internal PreviewDialog(PreviewTarget target)
+    internal PreviewDialog(PreviewTarget target, SnapshotTemplate? template)
     {
         Text = "CamQuay 镜港 · 授权视频预览";
         FormBorderStyle = FormBorderStyle.FixedDialog;
@@ -46,7 +46,7 @@ internal sealed class PreviewDialog : Form
         var consent = new CheckBox
         {
             Text = "我已核对设备地址，并获准预览该设备的画面。",
-            AutoSize = true, TabIndex = 4, Margin = new Padding(3, 12, 3, 3)
+            AutoSize = true, TabIndex = 5, Margin = new Padding(3, 12, 3, 3)
         };
         var confirm = new Button
         {
@@ -62,12 +62,38 @@ internal sealed class PreviewDialog : Form
         var buttons = new FlowLayoutPanel
         {
             Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true, WrapContents = false, TabIndex = 5, Margin = new Padding(0, 10, 0, 0)
+            AutoSize = true, WrapContents = false, TabIndex = 6, Margin = new Padding(0, 10, 0, 0)
         };
         buttons.Controls.AddRange([confirm, cancel]);
         form.Controls.AddRange([
             address,
-            Caption("填写以 / 开头的 MJPEG 或 JPEG 路径，勿包含网址、账号或密码。"),
+            Caption("填写以 / 开头的 MJPEG 或 JPEG 路径，勿包含网址、账号或密码。")
+        ]);
+        if (template != null)
+        {
+            form.Controls.Add(Caption($"{template.Name} JPEG 示例（可选） · 请按型号核对通道和认证方式。"));
+            var row = new FlowLayoutPanel { AutoSize = true, WrapContents = false, TabIndex = 0 };
+            var channel = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList, Width = 88, AccessibleName = "快照通道",
+                TabIndex = 0
+            };
+            for (int i = 1; i <= 64; i++) channel.Items.Add(i);
+            var fill = new Button { Text = "填入主路径", AutoSize = true, Enabled = false, TabIndex = 1 };
+            string? Suggestion() => template.ForEmptyField(channel.SelectedIndex + 1, mainPath.Text);
+            channel.SelectedIndexChanged += (_, _) => fill.Enabled = Suggestion() != null;
+            mainPath.TextChanged += (_, _) => fill.Enabled = Suggestion() != null;
+            fill.Click += (_, _) =>
+            {
+                if (Suggestion() is not string path) return;
+                consent.Checked = false;
+                mainPath.Text = path;
+                mainPath.Focus();
+            };
+            row.Controls.AddRange([Caption("通道"), channel, fill]);
+            form.Controls.Add(row);
+        }
+        form.Controls.AddRange([
             Caption("主码流路径（必填）"), mainPath,
             Caption("辅码流路径（选填，留空时无法切换）"), subPath,
             Caption("预览账号（允许匿名预览时，账号和密码均留空）"), username,

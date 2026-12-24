@@ -131,7 +131,8 @@ def _devices(rows):
                STATES[row["status"]], row["checked"], COMPARISON[row["comparison"]],
                "\n".join(row["reasons"]), "\n".join(row["advice"]),
                row["model"], row["serial"], row["firmware"],
-               "是" if row["https"] else "否", row["port"])
+               "是" if row["https"] else "否", row["port"],
+               row.get("brand", "通用 ONVIF"), row.get("brandSource", "未识别"))
 
 
 def _differences(report):
@@ -161,8 +162,9 @@ def write_acceptance(path, report):
         _overview(book.active, report, source)
         _table(book.create_sheet("健康明细"),
                ["设备名称", "IP 地址", "分组", "健康", "检查状态", "最近检查时间", "配置对比",
-                "判定依据", "处理建议", "型号", "序列号", "固件版本", "HTTPS", "端口"],
-               [19, 19, 14, 12, 14, 23, 14, 28, 30, 17, 23, 17, 12, 10],
+                "判定依据", "处理建议", "型号", "序列号", "固件版本", "HTTPS", "端口",
+                "品牌参考", "识别依据"],
+               [19, 19, 14, 12, 14, 23, 14, 28, 30, 17, 23, 17, 12, 10, 16, 15],
                _devices(report["rows"]), source, (4, 7))
         _table(book.create_sheet("配置差异"),
                ["对比结果", "设备名称", "IP 地址", "字段", "基准值", "当前值"],

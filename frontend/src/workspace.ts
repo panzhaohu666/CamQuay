@@ -3,6 +3,7 @@ import { ask } from './bridge.ts'
 import { useMonitor } from './monitor.ts'
 import { useNetwork } from './network.ts'
 import { useAcceptance } from './acceptance.ts'
+import { useAdapters } from './adapters.ts'
 import {
   filterRows,
   selectedRows,
@@ -17,6 +18,7 @@ export type Page =
   | 'discover'
   | 'monitor'
   | 'video'
+  | 'adapters'
   | 'config'
   | 'plan'
   | 'history'
@@ -106,7 +108,7 @@ export function workspace() {
     if (kept.length !== ids.value.length) ids.value = kept
     index.value = Math.min(index.value, pages.value)
   }
-  const monitorPaused = computed(() => page.value === 'config' || page.value === 'report')
+  const monitorPaused = computed(() => ['config', 'report', 'adapters'].includes(page.value))
   const monitor = useMonitor(
     data,
     selected,
@@ -132,11 +134,18 @@ export function workspace() {
     () => occupied.value || !!modal.value,
     ask,
   )
-  const locked = computed(() => occupied.value || acceptance.busy)
+  const adapters = useAdapters(
+    data,
+    computed(() => page.value === 'adapters'),
+    () => occupied.value || !!modal.value,
+    ask,
+  )
+  const locked = computed(() => occupied.value || acceptance.busy || adapters.busy)
   function canNavigate(dest: Page) {
     return (
       !locked.value ||
       (!acceptance.busy &&
+        !adapters.busy &&
         !network.busy &&
         !configuring.value &&
         monitor.running &&
@@ -182,10 +191,21 @@ export function workspace() {
     ids.value = []
     index.value = 1
   }
-  watch([query, zone, status], () => {
-    index.value = 1
-    ids.value = []
-  })
+  watch(
+    [query, zone, status],
+    () => {
+      index.value = 1
+      ids.value = []
+    },
+    { flush: 'sync' },
+  )
+  function selectAdapters() {
+    if (locked.value || page.value !== 'adapters' || !adapters.filtered.length) return
+    const matches = adapters.filtered.map((row) => row.id)
+    reset()
+    navigate('inventory')
+    ids.value = matches
+  }
   watch([size, order, direction], () => (index.value = 1))
   function sort(key: Order) {
     direction.value = order.value === key ? -direction.value : 1
@@ -198,7 +218,7 @@ export function workspace() {
     ids.value = [...set]
   }
   function show(d: Dialog) {
-    if (acceptance.busy || network.busy || configuring.value) return
+    if (acceptance.busy || adapters.busy || network.busy || configuring.value) return
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -361,6 +381,8 @@ export function workspace() {
     monitor,
     monitorPaused,
     acceptance,
+    adapters,
+    selectAdapters,
     locked,
     canNavigate,
     configuring,
