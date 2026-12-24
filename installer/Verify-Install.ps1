@@ -116,7 +116,14 @@ function Assert-CamQuayFiles {
     foreach ($suffix in $entries.Keys) {
         $linkPath = Join-Path $menu "$menuName$suffix.lnk"
         if (!(Test-Path -LiteralPath $linkPath -PathType Leaf)) { throw "Missing shortcut: $suffix" }
-        $link = $shell.CreateShortcut($linkPath)
+        # Compare the exact same .lnk bytes with an ASCII-only file name. WSH may
+        # return an empty shortcut object for a path outside the active code page.
+        $copy = Join-Path $WorkDir ("check-" + [guid]::NewGuid().ToString('N') + '.lnk')
+        Copy-Item -LiteralPath $linkPath -Destination $copy
+        if ((Get-CamQuayDigest $linkPath) -ne (Get-CamQuayDigest $copy)) { throw 'Shortcut copy differs' }
+        $original = $shell.CreateShortcut($linkPath)
+        $link = $shell.CreateShortcut($copy)
+        Write-Host "Original WSH target=[$($original.TargetPath)] args=[$($original.Arguments)]"
         $dest = [Environment]::ExpandEnvironmentVariables($link.TargetPath)
         $cwd = [Environment]::ExpandEnvironmentVariables($link.WorkingDirectory).TrimEnd('\')
         Write-Host "Shortcut [$suffix] target=[$($link.TargetPath)] args=[$($link.Arguments)] cwd=[$($link.WorkingDirectory)]"
@@ -154,6 +161,44 @@ $status = Get-Content -LiteralPath (Join-Path $smoke 'smoke.txt') -Encoding utf8
 if ($code -ne 0 -or !$status.StartsWith('OK:') -or !$status.Contains('theme switching') -or
     !$status.Contains('five diagnostics')) { throw "Installed WebView2 smoke failed: $code $status" }
 Write-Output "PASS installed WebView2 $status"
+
+# Launch the actual Chinese-named links. Only the runner's synthetic profile exists.
+if ($badLinks.Count -eq 0) {
+    foreach ($mode in ' · 诊断', ' · 演示', '') {
+        $lnk = Join-Path $menu "$menuName$mode.lnk"
+        $start = [Diagnostics.ProcessStartInfo]::new($lnk)
+        $start.UseShellExecute = $true
+        $process = [Diagnostics.Process]::Start($start)
+        if (!$process -or $process.Path -ne $exe) { throw "Unexpected shortcut process [$mode]" }
+        $diagnose = $mode -eq ' · 诊断'
+        $expectedTitle = if ($diagnose) { 'CamQuay 镜港 · 运行自检' } else { 'CamQuay 镜港 · 安防交付助手' }
+        for ($n=0; $n -lt 60; $n++) {
+            $process.Refresh()
+            if ($process.HasExited) { throw 'Unexpected app exit' }
+            if ($process.MainWindowTitle -eq $expectedTitle) { break }
+            Start-Sleep -Milliseconds 500
+        }
+        if ($process.MainWindowTitle -ne $expectedTitle) { throw "Missing main window [$mode]" }
+        if ($diagnose) {
+            Start-Sleep -Seconds 12
+        } else {
+            $child = $null
+            for ($n=0; $n -lt 25; $n++) {
+                $child = Get-CimInstance Win32_Process -Filter "ParentProcessId=$($process.Id) AND Name='CamQuayCore.exe'"
+                if ($child) { break }
+                Start-Sleep -Seconds 1
+            }
+            if (!$child -or $child.ExecutablePath -ne (Join-Path $app 'engine\CamQuayCore.exe') -or
+                (($child.CommandLine -match '--demo') -ne ($mode -eq ' · 演示'))) { throw "Incorrect engine mode [$mode]" }
+            Start-Sleep -Seconds 3
+        }
+        if (!$process.CloseMainWindow() -or !$process.WaitForExit(25000) -or $process.ExitCode -ne 0) {
+            throw "Shortcut launch/exit failed [$mode]"
+        }
+        Write-Output "PASS original Start menu shortcut [$mode] launched expected window and exited normally"
+        $process.Dispose()
+    }
+}
 
 # Inno Setup code 7 indicates a PrepareToInstall rejection without requesting a reboot.
 if ((Get-CamQuayDigest $Setup) -ne $setupDigest) { throw 'Changed installer' }
