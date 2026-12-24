@@ -97,6 +97,7 @@ function Invoke-CamQuayFixture([switch]$Create) {
     } finally { $process.Dispose() }
 }
 
+$badLinks = [System.Collections.Generic.HashSet[string]]::new()
 function Assert-CamQuayFiles {
     foreach ($file in $files) {
         $name = [IO.Path]::GetRelativePath($Portable, $file.FullName)
@@ -116,8 +117,13 @@ function Assert-CamQuayFiles {
         $linkPath = Join-Path $menu "$menuName$suffix.lnk"
         if (!(Test-Path -LiteralPath $linkPath -PathType Leaf)) { throw "Missing shortcut: $suffix" }
         $link = $shell.CreateShortcut($linkPath)
-        if ($link.TargetPath -ne $exe -or $link.Arguments -cne $entries[$suffix] -or
-            $link.WorkingDirectory.TrimEnd('\') -ne $app) { throw "Incorrect shortcut: $suffix" }
+        $dest = [Environment]::ExpandEnvironmentVariables($link.TargetPath)
+        $cwd = [Environment]::ExpandEnvironmentVariables($link.WorkingDirectory).TrimEnd('\')
+        Write-Host "Shortcut [$suffix] target=[$($link.TargetPath)] args=[$($link.Arguments)] cwd=[$($link.WorkingDirectory)]"
+        if ($dest -ne $exe -or $link.Arguments -cne $entries[$suffix] -or $cwd -ne $app) {
+            [void]$badLinks.Add($linkPath)
+            Write-Warning "Incorrect shortcut [$suffix]. Expected [$exe] args=[$($entries[$suffix])] cwd=[$app]"
+        }
     }
     if ((Get-CamQuayDigest $db) -ne $baseline) { throw 'Synthetic inventory changed' }
 }
@@ -130,7 +136,7 @@ $code = Invoke-CamQuayProcess $Setup ($switches + ('/LOG="{0}\install.log"' -f $
 if ($code -ne 0) { throw "Setup failed: $code" }
 Assert-CamQuayFiles
 $uninstallDigest = Get-CamQuayDigest $uninstaller
-Write-Output 'PASS installed, all 100 payload hashes, HKCU registration, three shortcut targets/arguments, original inventory'
+Write-Output 'PASS installed, all 100 payload hashes, HKCU registration, three shortcuts present, original inventory'
 
 dotnet run --project .\desktop\tests\BridgeTests.csproj -- $app
 if ($LASTEXITCODE -ne 0) { throw 'Installed engine or video transport tests failed' }
@@ -195,3 +201,5 @@ foreach ($entry in $oldApp, $oldMenu, $oldKey) {
 }
 if ((Get-CamQuayDigest $db) -ne $baseline -or (Invoke-CamQuayFixture) -cne $snapshot) { throw 'Inventory mismatch' }
 Write-Output 'PASS previous version survived v1 uninstall. Its own uninstall also preserved inventory.'
+if ($badLinks.Count) { throw "Unexpected shortcut settings: $($badLinks.Count)" }
+Write-Output 'PASS all three shortcut targets, launch parameters and working directories'
