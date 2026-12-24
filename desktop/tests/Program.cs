@@ -11,6 +11,7 @@ ConfigTests.Run();
 NetworkTests.Run();
 AcceptanceTests.Run();
 AdapterTests.Run();
+await DiagnosticTests.Run(args.Length == 1 ? Path.GetFullPath(args[0]) : null);
 var key = $"CamQuay-tests-{Guid.NewGuid():N}";
 using (var one = Engine.SingleInstance(key))
 using (var two = Engine.SingleInstance(key))

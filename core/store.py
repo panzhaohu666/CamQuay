@@ -131,27 +131,47 @@ class Store:
             except sqlite3.IntegrityError:
                 raise ValueError("该项目名称已存在") from None
 
-    def _require_project(self, project):
+    def require_project(self, project):
         key = _number(project, "项目编号")
         if not self._db.execute("SELECT 1 FROM projects WHERE id = ?", (key,)).fetchone():
             raise ValueError("项目不存在，请重新选择")
 
-    def devices(self, project):
-        self._require_project(project)
-        rows = self._db.execute("""
+    def devices(self, project, *, ids=None):
+        self.require_project(project)
+        sql = """
             SELECT id, name, ip, zone AS "group", model, serial, firmware,
                    port, https, status, detail, checked
-            FROM devices WHERE project = ? ORDER BY id
-        """, (project,))
-        return [dict(r, https=bool(r["https"])) for r in rows]
+            FROM devices WHERE project = ?
+        """
+        params = [project]
+        if ids is not None:
+            if not ids:
+                return []
+            sql += " AND id IN (" + ",".join("?" for _ in ids) + ")"
+            params.extend(ids)
+        rows = self._db.execute(sql + " ORDER BY id", params)
+        rows.row_factory = None
+        columns = [c[0] for c in rows.description]
+        devices = []
+        for row in rows:
+            item = dict(zip(columns, row))
+            item["https"] = bool(item["https"])
+            devices.append(item)
+        return devices
 
     @contextmanager
-    def _batch(self, project, rows):
+    def _batch(self, project, rows, *, subset=False):
         if not isinstance(rows, list) or not rows:
             raise ValueError("请至少选择一台设备")
         with self._db:
             self._db.execute("BEGIN IMMEDIATE")
-            yield {d["id"]: d for d in self.devices(project)}
+            ids = None
+            if subset and len(rows) <= 100:
+                keys = [row.get("id") if isinstance(row, dict) else row for row in rows]
+                # Leave malformed or legacy string IDs to the usual row-level validation.
+                if all(type(k) is int and 0 < k < 2**63 for k in keys):
+                    ids = keys
+            yield {d["id"]: d for d in self.devices(project, ids=ids)}
 
     def change_ip(self, project, original, address):
         """Commit a verified address only if the original endpoint is still current."""
@@ -200,7 +220,7 @@ class Store:
             return [self._db.execute(sql, d).lastrowid for d in prepared]
 
     def remove(self, project, ids):
-        with self._batch(project, ids) as remaining:
+        with self._batch(project, ids, subset=True) as remaining:
             for i, key in enumerate(ids, 1):
                 with _at(i):
                     item = _take(remaining, key)
@@ -208,7 +228,7 @@ class Store:
 
     def record(self, project, results):
         """Commit all observations together with a bounded, immutable summary."""
-        with self._batch(project, results) as remaining:
+        with self._batch(project, results, subset=True) as remaining:
             now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             summary = []
             for i, result in enumerate(results, 1):
@@ -247,7 +267,7 @@ class Store:
             return task
 
     def _history(self, project):
-        self._require_project(project)
+        self.require_project(project)
         rows = self._db.execute("""
             SELECT id, time, results FROM tasks WHERE project = ? ORDER BY id DESC LIMIT 30
         """, (project,))

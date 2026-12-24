@@ -10,6 +10,7 @@ import {
   Network,
   Radio,
   Activity,
+  Stethoscope,
   Video,
   Layers,
   SlidersHorizontal,
@@ -48,6 +49,8 @@ import ConfigPanel from './ConfigPanel.vue'
 import NetworkPanel from './NetworkPanel.vue'
 import AcceptancePanel from './AcceptancePanel.vue'
 import AdaptersPanel from './AdaptersPanel.vue'
+import DiagnosticsPanel from './DiagnosticsPanel.vue'
+import { appVersion } from './diagnostics'
 import { workspace, labels, type Page } from './workspace'
 import type { Status } from './inventory'
 
@@ -75,6 +78,7 @@ const {
   monitorPaused,
   acceptance,
   adapters,
+  diagnostics,
   selectAdapters,
   locked,
   canNavigate,
@@ -133,6 +137,7 @@ const headings: Record<Page, string> = {
   plan: '按台账顺序规划连续地址，或为单台设备预检并修改静态 IPv4。',
   history: '每个项目保留最近 30 次检查的逐台结果。',
   report: '核对健康状况和台账差异，导出 Excel 验收报告。',
+  diagnostics: '检查本机系统、运行库、界面资源和独立引擎，按提示排查启动问题。',
 }
 const statusItems: { key: Status | ''; name: string; icon: typeof Box }[] = [
   { key: '', name: '设备总数', icon: Box },
@@ -240,13 +245,21 @@ onMounted(() => mutate('state'))
         <Folders />管理分组
       </button>
       <button :disabled="locked" @click="output('xlsx', true)"><FileDown />下载导入模板</button>
+      <button
+        data-nav-diagnostics
+        :disabled="locked"
+        :class="{ active: page === 'diagnostics' }"
+        @click="navigate('diagnostics')"
+      >
+        <Stethoscope />运行自检
+      </button>
       <div class="spacer"></div>
       <div class="side-info">
         <ShieldCheck /> 写入前需确认
         <small>{{ data.demo ? '模拟设备 · 不访问网络' : '数据保存在本机' }}</small>
       </div>
       <button :disabled="locked" @click="show('help')">
-        <CircleHelp />使用说明 <small class="right">v0.8.0</small>
+        <CircleHelp />使用说明 <small class="right">v{{ appVersion }}</small>
       </button>
     </aside>
     <section class="body">
@@ -295,7 +308,9 @@ onMounted(() => mutate('state'))
       <main :inert="monitor.running && page !== 'monitor' && page !== 'video'">
         <div class="heading">
           <div>
-            <h1>{{ menu.find((m) => m.key === page)?.name }}</h1>
+            <h1>
+              {{ page === 'diagnostics' ? '运行自检' : menu.find((m) => m.key === page)?.name }}
+            </h1>
             <p>{{ headings[page] }}</p>
           </div>
           <div class="row" v-if="page === 'inventory'">
@@ -561,6 +576,7 @@ onMounted(() => mutate('state'))
           :total="data.devices.length"
           @select="selectAdapters"
         />
+        <DiagnosticsPanel v-else-if="page === 'diagnostics'" :ui="diagnostics" :locked="locked" />
         <AcceptancePanel
           v-else
           :ui="acceptance"
@@ -724,8 +740,13 @@ onMounted(() => mutate('state'))
             <div class="panel-title">
               <Logo />
               <h2>CamQuay 镜港</h2>
-              <small>v0.8.0 · MIT</small>
+              <small>v{{ appVersion }} · MIT</small>
             </div>
+            <p>
+              「运行自检」只检查本机环境，暂停定时监测，离开后恢复。自检不连接现场设备，不读取真实台账。导出的脱敏文本不含凭据或设备信息。
+              如主界面无法打开，请在应用目录用 PowerShell 运行
+              <code>.\CamQuay.exe --diagnose</code>，无需 WebView2 界面即可查看结果。
+            </p>
             <p>
               手动添加设备或按模板导入。勾选设备后点击「检查所选」，可批量读取无需登录的 ONVIF
               设备信息。

@@ -1,6 +1,6 @@
 # CamQuay 镜港
 
-**Windows 上的安防设备交付助手** · v0.8.0 · MIT
+**Windows 上的安防设备交付助手** · v0.9.0 · MIT
 
 为工程人员整理摄像机、录像机台账，规划 IP 地址，核对设备信息，比对历史台账，导出交付清单和验收报告。所有项目保存在本机。没有硬件也可以使用 100 台模拟设备走完流程。
 
@@ -8,13 +8,50 @@
 
 ## 开始使用
 
-1. 在 Releases 下载名称含 `win-x64` 的 ZIP，完整解压到一个新目录。系统需要 Windows 10/11 x64、[.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/download/dotnet/10.0) 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。无需安装 Python、Node.js 或数据库服务器。
+1. 在 Releases 下载便携 ZIP 或当前用户安装包，先核对同页的 SHA-256。系统需要 Windows 10/11 x64、[.NET 10 桌面运行时 x64](https://dotnet.microsoft.com/download/dotnet/10.0) 和 [Microsoft Edge WebView2 Runtime](https://developer.microsoft.com/microsoft-edge/webview2/)。无需安装 Python、Node.js 或数据库服务器。
 2. 双击 `CamQuay.exe`。首次使用可点「体验演示」，也可以在 PowerShell 中运行 `.\CamQuay.exe --demo`。演示使用内存数据库和虚构网卡，设备发现、登录读取、定时检查、视频预览、批量配置和设备改址均为模拟。退出后丢弃修改，手动保存的报告和截图会保留。
 3. 在左上角切换项目或点「＋」新建项目。手动添加设备，或保存模板、填表后导入。预览后确认才会写入。导入只新增记录，项目内 IP 重复会中止整批导入。
 4. 在台账中搜索、筛选、勾选设备。可跨页选择，变更筛选条件后自动清空勾选。点「检查所选」核对名单并确认。仅在获得授权的可信网络使用。
 5. 进入「智能交付」查看设备健康、比对历史台账。可导出 Excel 验收报告，也可继续用「台账 Excel」或「台账 CSV」导出原有清单。分享前检查 IP、序列号和项目名称。
 
-## v0.8.0 · 品牌适配
+## v0.9.0 · 安装和运行自检
+
+| 使用方式 | 操作 |
+| --- | --- |
+| 便携版 | 将 `CamQuay-v0.9.0-win-x64.zip` 完整解压到新目录，保留所有子目录。 |
+| 当前用户安装包 | 运行 `CamQuay-v0.9.0-setup-x64.exe`，默认目录为 `%LOCALAPPDATA%\Programs\CamQuay-v0.9.0`。开始菜单包含启动、演示和诊断入口。安装程序不会自动安装系统运行时或替换已有桌面快捷方式。 |
+
+两个版本使用同一份用户台账。升级前退出旧版，备份 `%LOCALAPPDATA%\CamQuay\data.sqlite3`。安装程序遇到同版本目录、开始菜单组或卸载记录会停止。请先核对原文件，再决定是否在 Windows「已安装的应用」中卸载相应版本。卸载设计上保留项目库。**安装和卸载流程尚待干净桌面实测，发布程序均未签名。**
+
+在下载目录运行以下 PowerShell 命令，核对所选文件与同页 `CamQuay-v0.9.0-SHA256SUMS.txt` 的对应行。
+
+```powershell
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\CamQuay-v0.9.0-win-x64.zip"
+# 选择安装版时改用下面的文件
+Get-FileHash -Algorithm SHA256 -LiteralPath ".\CamQuay-v0.9.0-setup-x64.exe"
+```
+
+### 主界面能打开
+
+进入「运行自检」，查看 Windows 和 .NET 版本、界面文件、当前 WebView2 以及独立本地引擎的检查结果。此页暂停定时监测，离开后恢复。可点「重新检查」或「导出脱敏文本」。导出仅保存最近一次结果，请使用新的 `.txt` 文件名。
+
+### 主界面无法打开
+
+在开始菜单选择「诊断」，或在应用目录中用 PowerShell 运行 `.\CamQuay.exe --diagnose`。此窗口使用原生控件，单独尝试创建空白 WebView2 控制器，失败时可查看错误码并导出文本。若连原生窗口也未出现，请先核对 .NET 10 桌面运行时和发布文件是否齐全。
+
+也可在一个可写的新目录以无交互方式生成报告。在应用目录打开 PowerShell，执行以下命令。
+
+```powershell
+$app = (Resolve-Path -LiteralPath ".\CamQuay.exe").Path
+$folder = New-Item -ItemType Directory -Path (Join-Path $env:TEMP "CamQuay-$([guid]::NewGuid())")
+$check = Start-Process -FilePath $app -ArgumentList '--diagnose','--save-report' -WorkingDirectory $folder.FullName -WindowStyle Hidden -Wait -PassThru
+$check.ExitCode
+Get-Content -Encoding UTF8 -LiteralPath (Join-Path $folder.FullName 'CamQuay-diagnostics.txt')
+```
+
+退出码 `0` 表示五项通过，`1` 表示存在待处理项，`2` 表示无法保存，例如同名文件已存在。独立自检需要应用本身和 .NET 能够启动。WebView2 测试会在临时目录创建独立的用户数据文件夹。引擎测试仅在新进程的内存演示库中写入和回读，不读取正式台账，不联系设备。自检不验证现场兼容性、真实库可写性、视频证书或软件签名。
+
+## 品牌适配
 
 进入「品牌适配」可离线查看当前项目的全部设备、识别来源和核对建议。点击海康威视、大华、宇视或通用 ONVIF 卡片筛选，也可按识别来源、名称、IP、型号或分组查找。点「到台账勾选」会清空原有台账筛选，用**全部匹配设备**替换原勾选。
 
@@ -138,7 +175,7 @@
 2. 程序立即执行首轮免登录检查，此后从每轮结束时开始倒计时。修改台账勾选不会改变已确认的名单。需要调整范围时，先点「停止监测」，待当前轮结束后重新选择。
 3. 「状态变化」显示本次监测中最近 100 条变化。未检查的设备以首次结果为基准。提醒只在应用内显示，清空提醒不影响检查记录。
 
-进入「品牌适配」「批量配置」或「智能交付」会暂停定时监测，离开这些页面后自动恢复。切换项目、进出演示模式、移除名单中的设备或修改其 IP、协议、端口时，监测会停止。关闭应用后不会继续监测。每轮结果与手动检查和登录读取共用项目最近 30 批检查记录。配置结果仅在当前页面显示，不写入检查记录。
+进入「运行自检」「品牌适配」「批量配置」或「智能交付」会暂停定时监测，离开这些页面后自动恢复。切换项目、进出演示模式、移除名单中的设备或修改其 IP、协议、端口时，监测会停止。关闭应用后不会继续监测。每轮结果与手动检查和登录读取共用项目最近 30 批检查记录。配置结果仅在当前页面显示，不写入检查记录。
 
 ### 管理分组
 
@@ -160,7 +197,7 @@
 
 ## 功能与边界
 
-| 功能 | v0.8.0 行为 |
+| 功能 | v0.9.0 行为 |
 | --- | --- |
 | 项目台账 | SQLite 本地持久化，支持设备增改、移除、批量分组、搜索与排序。不同项目可以有相同 IP。 |
 | 品牌适配 | 根据设备自报厂商和台账型号提供核对建议。符合条件的 HTTPS 设备可在预览时手动填入 JPEG 快照示例。 |
@@ -185,7 +222,7 @@
 
 关闭应用后备份 `%LOCALAPPDATA%\CamQuay\data.sqlite3`。该文件由同一 Windows 用户的不同应用版本共享。项目库未额外加密。移除设备会删除台账记录，已存检查记录保留当时的设备名和地址。程序退出时未完成的检查不写入历史。
 
-升级时请先关闭旧版、备份项目库，再将新版解压到新目录。v0.8.0 沿用 v0.1.0 至 v0.7.0 的台账结构，无需迁移。旧检查记录没有厂商信息，若需获取设备自报品牌，请在授权后重新检查。项目库备份不能恢复现场设备配置。详见[版本记录](CHANGELOG.md)。
+v0.9.0 沿用 v0.1.0 至 v0.8.0 的台账结构，无需迁移。v0.8.0 之前的检查记录没有厂商信息，若需获取设备自报品牌，请在授权后重新检查。项目库备份不能恢复现场设备配置。详见[版本记录](CHANGELOG.md)。
 
 ## 从源码构建
 
@@ -209,6 +246,7 @@ dotnet run --project desktop\tests\BridgeTests.csproj -- .\dist\CamQuay
 - `frontend/` 为 Vue 3 + TypeScript 界面。
 - `engine.py` 通过标准输入输出处理 JSON 行消息，无需启动本地 HTTP 服务。
 - `core/` 为项目存储、报表和 ONVIF 适配，`tests/` 包含模拟设备及本地回环测试。
+- 可选安装包需要本机有 Inno Setup 6（已用 6.4.3 编译）。在仓库目录运行 `.\installer\build.ps1 -AppDir .\dist\CamQuay -OutputDir .\dist\setup`。仅分发生成的安装程序，核对清单包含构建机路径，请勿上传。
 
 ## 许可及兼容性
 

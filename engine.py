@@ -123,22 +123,34 @@ class Engine:
         self.acceptance = Acceptance()
 
     def snapshot(self):
-        return self._inventory_profiles()[0]
-
-    def _inventory_profiles(self):
         devices = self.db.devices(self.project)
+        return self._inventory_profiles(devices, profile_ids=set())[0]
+
+    def _inventory_profiles(self, devices, *, profile_ids=None):
+        # None requests all profiles. An empty set requests preview templates only.
+        candidates = devices
+        if profile_ids is not None:
+            candidates = (r for r in devices if r["https"] or r["id"] in profile_ids)
         evidence = (
             self.demo_brands
             if self.demo
-            else self.db.manufacturers(self.project, devices)
+            else self.db.manufacturers(self.project, candidates)
         )
         disabled = self.disabled_adapters.get((self.demo, self.project), set())
         matches = []
         for row in devices:
-            match = adapters.identify(
-                row, evidence.get(row["id"], ""), disabled, self.demo
-            )
-            matches.append(match)
+            reported = evidence.get(row["id"], "")
+            needs_profile = profile_ids is None or row["id"] in profile_ids
+            if not needs_profile and (
+                self.demo
+                or not reported
+                or reported == "generic"
+                or reported in disabled
+            ):
+                continue
+            match = adapters.identify(row, reported, disabled, self.demo)
+            if needs_profile:
+                matches.append(match)
             if not self.demo and row["https"] and match["source"] == "reported":
                 row["adapter"] = match["key"]
         snapshot = dict(
@@ -173,7 +185,7 @@ class Engine:
             else:
                 disabled.add(p["key"])
             self.acceptance.clear()
-        snapshot, matches = self._inventory_profiles()
+        snapshot, matches = self._inventory_profiles(self.db.devices(self.project))
         result = dict(
             project=self.project,
             demo=self.demo,
@@ -184,16 +196,23 @@ class Engine:
             result["snapshot"] = snapshot
         return result
 
-    def _selection(self, ids):
-        by_id = {row["id"]: row for row in self.db.devices(self.project)}
+    def _selection(self, ids, devices=None):
         if (
             not isinstance(ids, list)
             or not ids
-            or any(type(k) is not int or k not in by_id for k in ids)
+            or any(type(k) is not int or not 0 < k < 2**63 for k in ids)
             or len(ids) != len(set(ids))
         ):
             raise ValueError("请重新选择本项目中的设备")
-        return [by_id[k] for k in ids]
+        if devices is None:
+            devices = self.db.devices(
+                self.project, ids=ids if len(ids) <= 100 else None
+            )
+        by_id = {row["id"]: row for row in devices}
+        try:
+            return [by_id[k] for k in ids]
+        except KeyError:
+            raise ValueError("请重新选择本项目中的设备") from None
 
     def _confirm_context(self, p, fields):
         if (
@@ -379,8 +398,9 @@ class Engine:
             raise ValueError("项目、运行模式或报告参数无效，请重新生成预览")
         if export:
             return self.acceptance.export(self.snapshot(), p)
-        selected = self._selection(p["ids"])
-        snapshot, matches = self._inventory_profiles()
+        devices = self.db.devices(self.project)
+        selected = self._selection(p["ids"], devices)
+        snapshot, matches = self._inventory_profiles(devices, profile_ids=set(p["ids"]))
         report = self.acceptance.analyze(snapshot, selected, p, example_devices)
         by_id = {match["id"]: match for match in matches}
         for row in report["rows"]:
@@ -423,7 +443,7 @@ class Engine:
             self.network.clear()
         if action == "state":
             if "project" in p:
-                db.devices(p["project"])
+                db.require_project(p["project"])
                 self.project = p["project"]
                 if not self.demo:
                     self.local_project = self.project
@@ -464,13 +484,14 @@ class Engine:
                 raise ValueError("请确认在可信网络接收设备公告")
             return onvif.announcements()
         elif action in ("remove", "group", "check", "plan"):
-            rows = self._selection(p.get("ids"))
+            devices = db.devices(project) if action == "plan" else None
+            rows = self._selection(p.get("ids"), devices)
             if action == "remove":
                 db.remove(project, p["ids"])
             elif action == "group":
                 db.save(project, [dict(id=r["id"], group=p["group"]) for r in rows])
             elif action == "plan":
-                return address_plan(db.devices(project), rows, p["start"], p["prefix"])
+                return address_plan(devices, rows, p["start"], p["prefix"])
             else:
                 if p.get("confirmed") is not True:
                     raise ValueError("请先确认检查名单")

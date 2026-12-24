@@ -11,6 +11,12 @@ internal static class Program
     private static int Main(string[] args)
     {
         ApplicationConfiguration.Initialize();
+        if (args.Contains("--diagnose"))
+        {
+            using var diagnostics = new DiagnosticWindow(args.Contains("--save-report"));
+            Application.Run(diagnostics);
+            return diagnostics.ExitCode;
+        }
         bool smoke = args.Contains("--smoke-test");
         using var instance = smoke ? null : Engine.SingleInstance("CamQuay-LocalData");
         if (!smoke && instance == null)
@@ -33,6 +39,8 @@ internal sealed class MainWindow : Form
     private long? modeRequest;
     private readonly bool smoke;
     private Process? engine;
+    private DiagnosticReport? diagnostics;
+    private bool diagnosing;
     private bool stopping;
     internal int ExitCode { get; private set; }
 
@@ -79,11 +87,11 @@ internal sealed class MainWindow : Form
         }
         catch (WebView2RuntimeNotFoundException)
         {
-            Failure("未找到 Microsoft Edge WebView2 运行时，请安装后再试。");
+            Failure("未找到 Microsoft Edge WebView2 运行时，请安装后再试。\n可运行 CamQuay.exe --diagnose 查看自检结果。");
         }
         catch (Exception ex)
         {
-            Failure(smoke ? ex.ToString() : $"启动失败。{ex.Message}");
+            Failure(smoke ? ex.ToString() : $"启动失败（0x{ex.HResult:X8}）。{ex.Message}\n可运行 CamQuay.exe --diagnose 查看自检结果。");
         }
     }
 
@@ -169,6 +177,30 @@ internal sealed class MainWindow : Form
         try
         {
             request = Request.Parse(message);
+            if (request.IsDiagnostic)
+            {
+                if (diagnosing) throw new InvalidDataException("请等待本轮自检完成。");
+                diagnosing = true;
+                try
+                {
+                    object? result;
+                    if (request.Action == "diagnostics")
+                    {
+                        diagnostics = null;
+                        var web = Diagnostics.WebReady(view.CoreWebView2.Environment.BrowserVersionString, true);
+                        diagnostics = await Diagnostics.Run(AppContext.BaseDirectory, web);
+                        result = diagnostics;
+                    }
+                    else
+                    {
+                        if (diagnostics == null) throw new InvalidDataException("请先完成运行自检。");
+                        result = DiagnosticWindow.Export(this, diagnostics, smoke);
+                    }
+                    Reply(new { id = request.Id, ok = true, data = result });
+                }
+                finally { diagnosing = false; }
+                return;
+            }
             if (request.IsPreview)
             {
                 if (modeRequest.HasValue && request.Action != "previewClose")
@@ -408,7 +440,7 @@ internal sealed class MainWindow : Form
                     throw new InvalidDataException("验收报告缺少工作表。");
         await Click("button[data-nav-adapters]", "品牌适配");
         await WaitFor("!!document.querySelector('[data-adapters-ready][data-adapter-count=\"100\"]')", "演示品牌列表");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-adapters.png");
         const string toggle = "button[data-toggle-adapter=hikvision]";
         await Click(toggle + "[aria-checked=true]", "停用海康威视规则");
         await WaitFor("!!document.querySelector('[data-adapters-ready] button[data-toggle-adapter=hikvision][aria-checked=false]')", "品牌规则已停用");
@@ -418,7 +450,17 @@ internal sealed class MainWindow : Form
         await WaitFor("!!document.querySelector('[data-adapters-ready][data-adapter-count=\"25\"]')", "核对品牌筛选数量");
         await Click("button[data-select-adapters]", "勾选筛选结果并返回台账");
         await WaitFor("!!document.querySelector('tbody tr:first-child input[data-select-device]:checked')", "台账已勾选对应设备");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, brand rules, toggle, filter and inventory selection");
+        await Click("button[data-nav-diagnostics]", "打开运行自检");
+        await WaitFor("!!document.querySelector('[data-diagnostics-ready]')", "运行自检");
+        await Click("button[data-retry-diagnostics]", "重新自检");
+        await WaitFor("!!document.querySelector('[data-diagnostics-ready][data-diagnostics-round=\"2\"]')", "第二次自检");
+        await WaitFor("document.querySelectorAll('[data-diagnostic-ok=true]').length === 5", "五项自检通过");
+        await Capture("CamQuay-preview.png");
+        await Click("button[data-export-diagnostics]", "导出自检报告");
+        await WaitFor("!!document.querySelector('[data-diagnostics-exported]')", "检查自检报告");
+        if (diagnostics == null || File.ReadAllText(Diagnostics.FileName) != diagnostics.Text())
+            throw new InvalidDataException("自检报告内容不一致。");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, brand rules, toggle, filter and inventory selection, five diagnostics, retry and text export");
         ExitCode = 0;
         Close();
     }

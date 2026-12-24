@@ -178,8 +178,10 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                     or "previewOpen" or "previewClose" or "previewFrame" or "captureFrame"
                     or "configInspect" or "configApply" or "networkInspect" or "networkApply"
                     or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter"
+                    or "diagnostics" or "diagnosticsExport"
                     or "export" or "import" or "template" or "history" or "demo" or "login" &&
                 obj["payload"] is JsonObject payload &&
+                (action is not ("diagnostics" or "diagnosticsExport") || (obj.Count == 3 && payload.Count == 0)) &&
                 (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply"
                     or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter")
                  || obj.Count == 3))
@@ -197,6 +199,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
         bool? currentDemo = null)
     {
         if (IsPreview) throw new InvalidDataException("视频预览仅由桌面端处理。");
+        if (IsDiagnostic) throw new InvalidDataException("自检仅由桌面端处理。");
         if (IsConfig || IsNetwork) throw new InvalidDataException("配置操作需先核对设备并单独授权。");
         if (Action == "discover") return PrepareDiscovery(currentDemo);
         if (Action == "interfaces") throw new InvalidDataException("网卡列表只能在本机读取。");
@@ -220,6 +223,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
     }
 
     internal bool IsPreview => Action is "previewOpen" or "previewClose" or "previewFrame" or "captureFrame";
+    internal bool IsDiagnostic => Action is "diagnostics" or "diagnosticsExport";
     internal bool IsConfig => Action is "configInspect" or "configApply";
     internal bool IsNetwork => Action is "networkInspect" or "networkApply";
 

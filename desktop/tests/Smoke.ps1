@@ -26,4 +26,16 @@ if ($process.ExitCode -ne 0 -or -not $result.StartsWith('OK')) { throw $result }
 foreach ($image in $preview, $inventory, (Join-Path $out 'CamQuay-frame.jpg')) {
     if ((Get-Item -LiteralPath $image).Length -lt 4096) { throw "Missing or empty preview: $image" }
 }
-Write-Output "$result ($preview)"
+# Exercise the independent controller probe in a fresh directory without a project database.
+$probe = New-Item -ItemType Directory -Path (Join-Path $out 'standalone')
+$diagnose = Start-Process -FilePath $app -WorkingDirectory $probe.FullName -ArgumentList '--diagnose','--save-report' -WindowStyle Hidden -PassThru
+if (!$diagnose.WaitForExit(55000)) {
+    $diagnose.Kill($true)
+    throw 'Standalone diagnostics timed out.'
+}
+$report = Get-Content -LiteralPath (Join-Path $probe.FullName 'CamQuay-diagnostics.txt') -Raw -Encoding UTF8
+if ($diagnose.ExitCode -ne 0 -or [regex]::Matches($report, '\[通过\]').Count -ne 5 -or
+    $report -notmatch '空白控制器创建成功' -or $report -match '192\.0\.2\.|云岭|DEMO-|[a-z]:\\') {
+    throw 'Standalone diagnostics failed or returned unexpected data.'
+}
+Write-Output "$result ($preview) and standalone diagnostics"

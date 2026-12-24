@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { nextTick } from 'vue'
+import metadata from '../package.json' with { type: 'json' }
 
 // Stand in for the native WebView2 message transport only.
 const replies = []
@@ -894,6 +895,195 @@ test('品牌页暂停监测，离开后恢复原定时名单', async (t) => {
   assert.equal(ui.monitor.active, true)
   assert.equal(ui.monitorPaused.value, true)
   assert.equal(requests.at(-1).action, 'adapters')
+  ui.navigate('inventory')
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.refresh()
+  assert.equal(requests.at(-1).action, 'refresh')
+  assert.equal(ui.monitor.rounds, 2)
+})
+
+function diagnosticReply() {
+  return {
+    version: metadata.version,
+    checks: ['system', 'runtime', 'frontend', 'webview', 'engine'].map((key) => ({
+      key,
+      name: '组件 ' + key,
+      ok: true,
+      detail: '已通过',
+      advice: '',
+    })),
+  }
+}
+
+test('运行自检只检查本机，空台账也能打开，复查可显示失败建议', async () => {
+  const ui = workspace()
+  const d = ui.diagnostics
+  replies.push({ ok: true, data: diagnosticReply() })
+  ui.navigate('diagnostics')
+  assert.deepEqual(requests.at(-1), { action: 'diagnostics', payload: {} })
+  assert.equal(ui.locked.value, true)
+  ui.navigate('video')
+  ui.show('project')
+  assert.equal(ui.page.value, 'diagnostics')
+  assert.equal(ui.modal.value, '')
+  await settle()
+  assert.equal(d.report.checks.length, 5)
+  assert.equal(d.round, 1)
+  assert.equal(ui.locked.value, false)
+  const report = diagnosticReply()
+  Object.assign(report.checks[3], {
+    ok: false,
+    detail: '运行库无法加载',
+    advice: '请修复 WebView2。',
+  })
+  replies.push({ ok: true, data: report })
+  const start = requests.length
+  const checking = d.load()
+  assert.equal(d.report, undefined)
+  await d.load()
+  await d.exportReport()
+  await checking
+  assert.equal(requests.length, start + 1)
+  assert.deepEqual(d.report, report)
+  assert.equal(d.round, 2)
+})
+
+test('导出自检只发空参数，取消、失败和重新检查时清除成功提示', async () => {
+  const ui = workspace()
+  ui.data.value = inventory()
+  ui.ids.value = [7]
+  const d = ui.diagnostics
+  replies.push(
+    { ok: true, data: diagnosticReply() },
+    { ok: true, data: true },
+    { ok: true, data: null },
+  )
+  ui.navigate('diagnostics')
+  await settle()
+  const start = requests.length
+  const exporting = d.exportReport()
+  assert.equal(ui.locked.value, true)
+  const duplicate = d.exportReport()
+  const recheck = d.load()
+  ui.navigate('inventory')
+  await Promise.all([exporting, duplicate, recheck])
+  assert.equal(ui.page.value, 'diagnostics')
+  assert.equal(requests.length, start + 1)
+  assert.deepEqual(requests.at(-1), { action: 'diagnosticsExport', payload: {} })
+  assert.equal(d.exported, true)
+  await d.exportReport()
+  assert.equal(d.exported, false)
+  assert.equal(d.error, '')
+  for (const reply of [
+    { ok: false, error: '敏感路径' },
+    { ok: true, data: false },
+    { ok: true, data: '敏感路径' },
+  ]) {
+    replies.push(reply)
+    await d.exportReport()
+    assert.equal(d.exported, false)
+    assert.ok(d.error)
+    assert.doesNotMatch(d.error, /敏感路径/)
+    assert.ok(d.report)
+  }
+  replies.push({ ok: true, data: true }, { ok: true, data: diagnosticReply() })
+  await d.exportReport()
+  assert.equal(d.exported, true)
+  assert.equal(d.error, '')
+  await d.load()
+  assert.equal(d.exported, false)
+  assert.deepEqual(ui.ids.value, [7])
+})
+
+test('运行自检拒绝版本、顺序、键、详情或状态错误，不导出无效结果', async () => {
+  const ui = workspace()
+  const d = ui.diagnostics
+  replies.push({ ok: false, error: '敏感路径' })
+  ui.navigate('diagnostics')
+  await settle()
+  assert.ok(d.error)
+  assert.doesNotMatch(d.error, /敏感路径/)
+  for (const change of [
+    (r) => {
+      r.version = '0.8.0'
+    },
+    (r) => r.checks.pop(),
+    (r) => r.checks.reverse(),
+    (r) => {
+      r.checks[1].key = 'system'
+    },
+    (r) => {
+      r.checks[0].name = ' '
+    },
+    (r) => {
+      r.checks[0].detail = null
+    },
+    (r) => {
+      r.checks[0].ok = 1
+    },
+    (r) => {
+      r.checks[0].ok = false
+    },
+    (r) => {
+      r.checks[0].advice = {}
+    },
+    (r) => {
+      r.checks[0] = null
+    },
+  ]) {
+    const report = diagnosticReply()
+    change(report)
+    replies.push({ ok: true, data: report })
+    await d.load()
+    assert.ok(d.error)
+    assert.equal(d.report, undefined)
+    const n = requests.length
+    await d.exportReport()
+    assert.equal(requests.length, n)
+  }
+})
+
+test('离开运行自检后清空结果，迟到的检查和导出响应不能覆盖新页面', async () => {
+  const ui = workspace()
+  const d = ui.diagnostics
+  replies.push(
+    { ok: true, data: diagnosticReply() },
+    { ok: true, data: diagnosticReply() },
+    { ok: true, data: true },
+  )
+  ui.navigate('diagnostics')
+  ui.page.value = 'inventory'
+  await settle()
+  assert.equal(d.report, undefined)
+  ui.navigate('diagnostics')
+  await settle()
+  assert.equal(d.round, 1)
+  const result = d.exportReport()
+  ui.page.value = 'inventory'
+  await result
+  assert.equal(d.report, undefined)
+  assert.equal(d.exported, false)
+  assert.equal(ui.locked.value, false)
+  const n = requests.length
+  await d.load()
+  await d.exportReport()
+  assert.equal(requests.length, n)
+})
+
+test('运行自检暂停监测，离开后恢复原定时名单', async (t) => {
+  const ui = workspace()
+  t.after(() => ui.monitor.stop())
+  ui.data.value = inventory()
+  ui.ids.value = [7]
+  ui.monitor.preview()
+  replies.push({ ok: true, data: inventory() })
+  await ui.monitor.confirm()
+  replies.push({ ok: true, data: diagnosticReply() })
+  ui.navigate('diagnostics')
+  await settle()
+  await ui.monitor.refresh()
+  assert.equal(ui.monitorPaused.value, true)
+  assert.deepEqual(requests.at(-1), { action: 'diagnostics', payload: {} })
   ui.navigate('inventory')
   replies.push({ ok: true, data: inventory() })
   await ui.monitor.refresh()

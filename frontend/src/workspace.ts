@@ -4,6 +4,7 @@ import { useMonitor } from './monitor.ts'
 import { useNetwork } from './network.ts'
 import { useAcceptance } from './acceptance.ts'
 import { useAdapters } from './adapters.ts'
+import { useDiagnostics } from './diagnostics.ts'
 import {
   filterRows,
   selectedRows,
@@ -23,6 +24,7 @@ export type Page =
   | 'plan'
   | 'history'
   | 'report'
+  | 'diagnostics'
 type Dialog =
   | 'edit'
   | 'login'
@@ -108,7 +110,9 @@ export function workspace() {
     if (kept.length !== ids.value.length) ids.value = kept
     index.value = Math.min(index.value, pages.value)
   }
-  const monitorPaused = computed(() => ['config', 'report', 'adapters'].includes(page.value))
+  const monitorPaused = computed(() =>
+    ['config', 'report', 'adapters', 'diagnostics'].includes(page.value),
+  )
   const monitor = useMonitor(
     data,
     selected,
@@ -140,12 +144,17 @@ export function workspace() {
     () => occupied.value || !!modal.value,
     ask,
   )
-  const locked = computed(() => occupied.value || acceptance.busy || adapters.busy)
+  const diagnostics = useDiagnostics(
+    computed(() => page.value === 'diagnostics'),
+    () => occupied.value || !!modal.value,
+    ask,
+  )
+  const panelBusy = computed(() => acceptance.busy || adapters.busy || diagnostics.busy)
+  const locked = computed(() => occupied.value || panelBusy.value)
   function canNavigate(dest: Page) {
     return (
       !locked.value ||
-      (!acceptance.busy &&
-        !adapters.busy &&
+      (!panelBusy.value &&
         !network.busy &&
         !configuring.value &&
         monitor.running &&
@@ -218,7 +227,7 @@ export function workspace() {
     ids.value = [...set]
   }
   function show(d: Dialog) {
-    if (acceptance.busy || adapters.busy || network.busy || configuring.value) return
+    if (panelBusy.value || network.busy || configuring.value) return
     error.value = ''
     field.value = ''
     if (d === 'regroup') {
@@ -382,6 +391,7 @@ export function workspace() {
     monitorPaused,
     acceptance,
     adapters,
+    diagnostics,
     selectAdapters,
     locked,
     canNavigate,
