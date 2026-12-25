@@ -302,7 +302,6 @@ html.dark :is(.discover-page .choice, .video-page .layout) button[aria-pressed='
 html.dark
   :is(
     .video-page .playing,
-    .discover-page .settings-grid select,
     .discover-page .consent label,
     .configuration .instructions label,
     .network-page .control label,

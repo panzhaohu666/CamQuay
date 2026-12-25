@@ -376,6 +376,28 @@ internal sealed class MainWindow : Form
         await Click("button[data-discover]", "开始演示发现");
         await WaitFor("!!document.querySelector('tr[data-discovery-result]')", "模拟设备列表");
         await Capture("CamQuay-discovery.png");
+        await Click("button[data-custom-ranges]", "自定义 IP 段");
+        await Click("button[data-add-range]", "添加第二个 IP 段");
+        await WaitFor("document.querySelectorAll('.ranges select').length === 2", "两段模拟网卡");
+        await view.CoreWebView2.ExecuteScriptAsync("""
+            (() => {
+                const second = document.querySelectorAll('.ranges select')[1];
+                second.value = '198.51.100.1';
+                second.dispatchEvent(new Event('change', { bubbles: true }));
+                const values = ['192.0.2.150', '192.0.2.151', '198.51.100.11', '198.51.100.11'];
+                document.querySelectorAll('.ranges input').forEach((field, i) => {
+                    field.value = values[i];
+                    field.dispatchEvent(new Event('input', { bubbles: true }));
+                });
+            })()
+            """);
+        await Click("input[data-confirm-discovery]:not(:checked)", "确认两张模拟网卡的范围");
+        await Click("button[data-discover]", "按自定义 IP 段模拟发现");
+        await WaitFor("""
+            Array.from(document.querySelectorAll('tr[data-discovery-result] td:first-child'),
+                c => c.textContent.trim()).join(',') === '192.0.2.150,192.0.2.151,198.51.100.11'
+            """, "只显示两个指定范围内的三台设备");
+        await Capture("CamQuay-preview.png");
         await Click("button[data-nav-inventory]", "返回台账");
         await Click("input[data-page-select]", "勾选本页设备");
         await Click("button[data-nav-monitor]", "打开监测工作台");
@@ -457,7 +479,7 @@ internal sealed class MainWindow : Form
                     throw new InvalidDataException("验收报告缺少工作表。");
         await Click("button[data-nav-storage]", "录像存储");
         await WaitFor("!!document.querySelector('[data-storage-ready] [data-storage-disks=\"13\"]')", "100 台 30 天容量");
-        await Capture("CamQuay-preview.png");
+        await Capture("CamQuay-storage.png");
         await Click("button[data-theme-toggle]", "切换到深色主题");
         await WaitFor("document.documentElement.classList.contains('dark') && getComputedStyle(document.documentElement).colorScheme.includes('dark')", "深色主题生效");
         await Capture("CamQuay-dark.png");
@@ -501,7 +523,7 @@ internal sealed class MainWindow : Form
         await WaitFor("!!document.querySelector('[data-diagnostics-exported]')", "检查自检报告");
         if (diagnostics == null || File.ReadAllText(Diagnostics.FileName) != diagnostics.Text())
             throw new InvalidDataException("自检报告内容不一致。");
-        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, storage calculation, theme switching, two-sheet storage workbook, brand rules, toggle, filter and inventory selection, five diagnostics, retry and text export");
+        File.WriteAllText("smoke.txt", "OK: inventory, login, discovery, custom IP ranges on two demo adapters, monitoring, groups, four demo feeds, single view, substream, JPEG capture and stop, config readback, IP planning and verified change, inventory sync, health review, baseline comparison, three-sheet acceptance workbook, storage calculation, theme switching, two-sheet storage workbook, brand rules, toggle, filter and inventory selection, five diagnostics, retry and text export");
         ExitCode = 0;
         Close();
     }

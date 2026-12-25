@@ -25,6 +25,26 @@ class OperationTests(unittest.TestCase):
                 self.assertTrue(any(d["https"] for d in found))
         self.assertEqual(self.app.snapshot(), before)
 
+    def test_demo_discovery_ranges_overlap_and_keep_context_checks(self):
+        request = dict(self.ctx, mode="probe", ip="198.51.100.1", prefix=24)
+        ranges = [
+            dict(start="198.51.100.0", end="198.51.100.11"),
+            dict(start="198.51.100.11", end="198.51.100.12"),
+            dict(start="198.51.100.151", end="198.51.100.255"),
+        ]
+        with patch("socket.socket", side_effect=AssertionError):
+            rows = self.app.handle("discover", dict(request, ranges=ranges))
+            self.assertEqual(
+                [r["ip"] for r in rows], ["198.51.100.11", "198.51.100.151"]
+            )
+            for invalid in [None, {}, [], [dict(start="192.0.2.3", end="192.0.2.4")]]:
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    self.app.handle("discover", dict(request, ranges=invalid))
+            with self.assertRaises(ValueError):
+                self.app.handle(
+                    "discover", dict(request, ranges=ranges, confirmed=False)
+                )
+
     def test_reject_stale_project_and_unconfirmed_operations(self):
         cases = [
             ("discover", {"ip": "192.0.2.1", "prefix": 24, "mode": "probe"}),

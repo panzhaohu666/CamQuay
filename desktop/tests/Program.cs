@@ -125,12 +125,34 @@ foreach (var mode in new[] { "hello", "probe" })
     var line = request.Prepare((_, _) => throw new Exception("发现设备不应弹框"), currentDemo: true);
     var sent = JsonNode.Parse(line!)!["payload"]!;
     Check(sent["prefix"]!.GetValue<int>() == 24 && sent["ip"]!.GetValue<string>() == "198.51.100.1" &&
-          sent["mode"]!.GetValue<string>() == mode, "转发的网卡范围或发现方式有误");
+          sent["mode"]!.GetValue<string>() == mode && sent.AsObject().Count == 6, "转发的网卡范围或发现方式有误");
+    var ranges = new JsonArray(IpRange(0, 12), IpRange(10, 255), IpRange(150, 150));
+    request.Payload["ranges"] = ranges;
+    var custom = request.Prepare((_, _) => null, currentDemo: true);
+    Check(JsonNode.DeepEquals(JsonNode.Parse(custom!)!["payload"]!["ranges"], ranges), "自定义 IP 段未原样转发");
 }
+JsonObject IpRange(int start, int end) => new()
+{
+    ["start"] = $"198.51.100.{start}", ["end"] = $"198.51.100.{end}"
+};
+var eight = Request.Parse(Discovery("hello"));
+eight.Payload["ranges"] = new JsonArray(Enumerable.Range(2, 8).Select(i => IpRange(i, i)).ToArray());
+Check(eight.Prepare((_, _) => null, currentDemo: true) != null, "应支持八个 IP 段");
 foreach (var (field, value) in new (string, JsonNode?)[]
 {
     ("demo", false), ("demo", 1), ("project", -1), ("confirmed", false), ("confirmed", 1),
-    ("ip", "192.0.2.99"), ("prefix", 3), ("mode", "unknown"), ("ip", null), ("project", "2")
+    ("ip", "192.0.2.99"), ("prefix", 3), ("mode", "unknown"), ("ip", null), ("project", "2"),
+    ("other", new JsonArray(IpRange(2, 3))), ("ranges", null), ("ranges", new JsonArray()),
+    ("ranges", IpRange(2, 3)), ("ranges", new JsonArray(IpRange(2, 3), null)),
+    ("ranges", new JsonArray(Enumerable.Range(2, 9).Select(i => IpRange(i, i)).ToArray())),
+    ("ranges", new JsonArray(IpRange(5, 3))), ("ranges", new JsonArray(IpRange(1, 1))),
+    ("ranges", new JsonArray(IpRange(0, 1))), ("ranges", new JsonArray(IpRange(255, 255))),
+    ("ranges", new JsonArray(IpRange(2, 256))),
+    ("ranges", JsonNode.Parse("""[{"start":"198.51.100.02","end":"198.51.100.10"}]""")),
+    ("ranges", JsonNode.Parse("""[{"start":"192.0.2.2","end":"198.51.100.10"}]""")),
+    ("ranges", JsonNode.Parse("""[{"start":"198.51.100.2","end":"198.51.101.10"}]""")),
+    ("ranges", JsonNode.Parse("""[{"start":"198.51.100.2","end":"198.51.100.10","extra":1}]""")),
+    ("ranges", JsonNode.Parse("""[{"start":2,"end":"198.51.100.10"}]"""))
 })
 {
     var bad = JsonNode.Parse(Discovery("probe"))!;

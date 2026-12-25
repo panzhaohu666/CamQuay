@@ -1,6 +1,7 @@
 import { computed, getCurrentScope, onScopeDispose, reactive, ref, watch, type Ref } from 'vue'
 import type { ask } from './bridge.ts'
 import type { Device, Snapshot } from './inventory.ts'
+import { ipv4Number } from './ipv4.ts'
 
 type Proposal = Pick<Device, 'id' | 'name' | 'ip'> & { next: string; conflict: string }
 type Outcome = {
@@ -13,13 +14,11 @@ type Reply = Outcome & { ticket?: string; snapshot?: Snapshot }
 
 function subnet(ip: string, prefix: number) {
   if (!Number.isInteger(prefix) || prefix < 8 || prefix > 30) return null
-  const parts = ip.split('.')
-  if (parts.length !== 4 || parts.some((part) => !/^(0|[1-9]\d{0,2})$/.test(part) || +part > 255))
+  const address = ipv4Number(ip)
+  if (address === null) return null
+  const first = address >>> 24
+  if (first === 0 || first === 127 || first >= 224 || ip.startsWith('169.254.'))
     return null
-  const first = +parts[0]
-  if (first === 0 || first === 127 || first >= 224 || (first === 169 && +parts[1] === 254))
-    return null
-  const address = parts.reduce((sum, part) => sum * 256 + Number(part), 0)
   const size = 2 ** (32 - prefix)
   const host = address % size
   return host === 0 || host === size - 1 ? null : Math.floor(address / size)

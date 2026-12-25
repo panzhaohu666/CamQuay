@@ -350,7 +350,8 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
     private string PrepareDiscovery(bool? currentDemo)
     {
         const string invalid = "请重新核对当前项目、网卡及发现方式，并确认已获授权。";
-        if (Payload.Count != 6 || Field<bool>("demo", invalid) != currentDemo ||
+        bool custom = Payload.TryGetPropertyValue("ranges", out var ranges);
+        if (Payload.Count != (custom ? 7 : 6) || Field<bool>("demo", invalid) != currentDemo ||
             !Field<bool>("confirmed", invalid) || Field<long>("project", invalid) < 1 ||
             Field<string>("mode", invalid) is not ("hello" or "probe"))
             throw new InvalidDataException(invalid);
@@ -359,7 +360,39 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
             ?? throw new InvalidDataException("所选网卡已不可用，请重新加载并选择网卡。");
         if (Field<int>("prefix", invalid) != adapter.Prefix)
             throw new InvalidDataException("网卡的网络范围已改变，请重新加载并选择网卡。");
+        if (custom) ValidateDiscoveryRanges(adapter, ranges);
         return JsonSerializer.Serialize(new { id = Id, action = Action, payload = Payload });
+    }
+
+    private static void ValidateDiscoveryRanges(Adapter adapter, JsonNode? ranges)
+    {
+        const string invalid = "请在所选网卡的子网内填写 1 至 8 个有效 IP 段。";
+        if (ranges is not JsonArray { Count: >= 1 and <= 8 } list)
+            throw new InvalidDataException(invalid);
+        var local = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(IPAddress.Parse(adapter.Ip).GetAddressBytes());
+        var hostMask = uint.MaxValue >> adapter.Prefix;
+        var network = local & ~hostMask;
+        var broadcast = local | hostMask;
+        uint Endpoint(JsonNode? node)
+        {
+            if (node is not JsonValue value || !value.TryGetValue<string>(out var ip) ||
+                !IPAddress.TryParse(ip, out var address) || address.AddressFamily != AddressFamily.InterNetwork ||
+                address.ToString() != ip) throw new InvalidDataException(invalid);
+            var bytes = address.GetAddressBytes();
+            var bits = System.Buffers.Binary.BinaryPrimitives.ReadUInt32BigEndian(bytes);
+            if (bits < network || bits > broadcast ||
+                (bits != network && bits != broadcast && bytes[0] is 0 or 127 or >= 224))
+                throw new InvalidDataException(invalid);
+            return bits;
+        }
+        foreach (var item in list)
+        {
+            if (item is not JsonObject { Count: 2 } range) throw new InvalidDataException(invalid);
+            // 允许以网络、广播地址为边界，但每段至少包含一个本机以外的主机地址。
+            var first = Math.Max(Endpoint(range["start"]), network + 1);
+            var last = Math.Min(Endpoint(range["end"]), broadcast - 1);
+            if (first > last || (first == last && first == local)) throw new InvalidDataException(invalid);
+        }
     }
 
     internal static bool ValidInput(string username, string password) =>

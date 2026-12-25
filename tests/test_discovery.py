@@ -106,6 +106,63 @@ class DiscoveryTests(unittest.TestCase):
         self.sock.sendto.assert_not_called()
         self.sock.bind.assert_not_called()
 
+    def test_ranges_filter_before_result_limit_and_keep_both_endpoints(self):
+        self.sock.recvfrom.side_effect = [
+            *(message(None, f"192.0.2.{i}") for i in range(2, 102)),
+            message(None, "192.0.2.199"),
+            message(None, "192.0.2.201"),
+            message(None, "192.0.2.200"),
+            message(None, "192.0.2.202"),
+            message(None, "192.0.2.250"),
+            TimeoutError(),
+        ]
+        ranges = [
+            dict(start="192.0.2.200", end="192.0.2.201"),
+            dict(start="192.0.2.250", end="192.0.2.250"),
+        ]
+        rows = onvif.discover("192.0.2.1", 24, "hello", ranges)
+        self.assertEqual(
+            [r["ip"] for r in rows], ["192.0.2.200", "192.0.2.201", "192.0.2.250"]
+        )
+        self.sock.sendto.assert_not_called()
+
+    def test_range_across_octets_uses_real_subnet_boundaries(self):
+        self.sock.recvfrom.side_effect = [
+            message(None, ip)
+            for ip in [
+                "192.0.2.0",
+                "192.0.2.1",
+                "192.0.2.255",
+                "192.0.3.0",
+                "192.0.3.255",
+            ]
+        ] + [TimeoutError()]
+        ranges = [dict(start="192.0.2.0", end="192.0.3.255")]
+        rows = onvif.discover("192.0.2.1", 23, "hello", ranges)
+        self.assertEqual([r["ip"] for r in rows], ["192.0.2.255", "192.0.3.0"])
+
+    def test_invalid_ranges_rejected_before_network(self):
+        span = dict(start="192.0.2.12", end="192.0.2.20")
+        for ranges in [
+            [],
+            [span] * 9,
+            [None],
+            ["192.0.2.12"],
+            [{}],
+            [dict(span, extra=True)],
+            [dict(span, start=3221225996)],
+            [dict(span, start="192.0.2.012")],
+            [dict(span, end="192.0.2.11")],
+            [dict(span, start="192.0.1.255")],
+            [dict(span, end="192.0.3.0")],
+            [dict(start="192.0.2.0", end="192.0.2.1")],
+            [dict(start="192.0.2.255", end="192.0.2.255")],
+        ]:
+            with self.subTest(ranges=ranges), self.assertRaises(ValueError):
+                onvif.discover("192.0.2.1", 24, "probe", ranges)
+        self.sock.bind.assert_not_called()
+        self.sock.sendto.assert_not_called()
+
     def test_timeout_no_results_and_bind_error(self):
         self.sock.recvfrom.side_effect = TimeoutError()
         self.assertEqual(onvif.discover("192.0.2.2", 24, "hello"), [])

@@ -228,17 +228,22 @@ class Engine:
             raise ValueError("项目或操作范围已改变，请重新确认")
 
     def _discover(self, p):
-        self._confirm_context(p, {"ip", "prefix", "mode"})
+        fields = {"ip", "prefix", "mode"}
+        if isinstance(p, dict) and isinstance(p.get("ranges"), list):
+            fields.add("ranges")
+        self._confirm_context(p, fields)
         if p["mode"] not in ("hello", "probe"):
             raise ValueError("请选择设备发现方式")
         if not self.demo:
-            return onvif.discover(p["ip"], p["prefix"], p["mode"])
+            return onvif.discover(p["ip"], p["prefix"], p["mode"], p.get("ranges"))
         if p["ip"] not in ("192.0.2.1", "198.51.100.1") or p["prefix"] != 24:
             raise ValueError("请重新选择演示网卡")
+        accepts = onvif.discovery_filter(p["ip"], p["prefix"], p.get("ranges"))
         prefix = p["ip"].rsplit(".", 1)[0]
         return [
             dict(ip=f"{prefix}.{host}", https=tls, port=443 if tls else 80)
             for host, tls in [(11, False), (150, True), (151, False)]
+            if accepts(f"{prefix}.{host}")
         ]
 
     def _refresh(self, p, notify):

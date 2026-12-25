@@ -283,18 +283,56 @@ def _valid_host(address, network):
     )
 
 
-def discover(ip, prefix, mode):
-    if (
-        mode not in ("probe", "hello")
-        or type(prefix) is not int
-        or not 1 <= prefix <= 30
-        or not isinstance(ip, str)
-    ):
+def discovery_filter(ip, prefix, ranges=None):
+    """Accept only local device replies, optionally narrowed to inclusive ranges."""
+    if type(prefix) is not int or not 1 <= prefix <= 30 or not isinstance(ip, str):
         raise ValueError("请选择有效的网卡和发现方式")
     adapter = ipaddress.IPv4Address(ip)
     network = ipaddress.IPv4Network((adapter, prefix), strict=False)
     if not _valid_host(adapter, network):
         raise ValueError("请重新选择有效网卡")
+    spans = []
+    if ranges is not None:
+        if not isinstance(ranges, list) or not 1 <= len(ranges) <= 8:
+            raise ValueError("请填写 1 至 8 个 IP 段")
+        first, last = network.network_address, network.broadcast_address
+        for item in ranges:
+            if (
+                not isinstance(item, dict)
+                or set(item) != {"start", "end"}
+                or not all(isinstance(value, str) for value in item.values())
+            ):
+                raise ValueError("请填写有效的起止 IP 地址")
+            try:
+                start = ipaddress.IPv4Address(item["start"])
+                end = ipaddress.IPv4Address(item["end"])
+            except ValueError:
+                raise ValueError("请填写有效的起止 IPv4 地址") from None
+            if any(
+                addr not in (first, last) and not _valid_host(addr, network)
+                for addr in (start, end)
+            ):
+                raise ValueError("起止 IP 必须位于所选网卡的有效网段内")
+            low, high = max(start, first + 1), min(end, last - 1)
+            if low > high or low == high == adapter:
+                raise ValueError("请按从小到大的顺序填写包含可用设备地址的 IP 段")
+            spans.append((low, high))
+
+    def accepts(sender):
+        address = ipaddress.IPv4Address(sender)
+        return (
+            address != adapter
+            and _valid_host(address, network)
+            and (not spans or any(lo <= address <= hi for lo, hi in spans))
+        )
+
+    return accepts
+
+
+def discover(ip, prefix, mode, ranges=None):
+    if mode not in ("probe", "hello"):
+        raise ValueError("请选择有效的网卡和发现方式")
+    accepts = discovery_filter(ip, prefix, ranges)
     found = {}
     token = None
     try:
@@ -321,9 +359,7 @@ def discover(ip, prefix, mode):
                     data, (sender, _) = sock.recvfrom(65535)
                 except TimeoutError:
                     break
-                if sender == ip or not _valid_host(
-                    ipaddress.IPv4Address(sender), network
-                ):
+                if not accepts(sender):
                     continue
                 hint = _announcement(data, sender, token)
                 if hint and (sender not in found or hint["https"]):
