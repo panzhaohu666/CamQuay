@@ -10,6 +10,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // 旧版演示快捷方式不能意外打开正式项目库。
+        if (args.Contains("--demo", StringComparer.OrdinalIgnoreCase)) return 2;
         ApplicationConfiguration.Initialize();
         if (args.Contains("--diagnose"))
         {
@@ -24,7 +26,7 @@ internal static class Program
             MessageBox.Show("CamQuay 已在运行，请切换到现有窗口。", "CamQuay 镜港");
             return 0;
         }
-        using var window = new MainWindow(args.Contains("--demo"), smoke);
+        using var window = new MainWindow(smoke);
         Application.Run(window);
         return window.ExitCode;
     }
@@ -35,8 +37,6 @@ internal sealed class MainWindow : Form
     private readonly WebView2 view = new() { Dock = DockStyle.Fill, AllowExternalDrop = false };
     private readonly SemaphoreSlim input = new(1);
     private readonly PreviewHost previews = new();
-    private bool demo;
-    private long? modeRequest;
     private readonly bool smoke;
     private Process? engine;
     private DiagnosticReport? diagnostics;
@@ -44,9 +44,8 @@ internal sealed class MainWindow : Form
     private bool stopping;
     internal int ExitCode { get; private set; }
 
-    public MainWindow(bool demo, bool smoke)
+    public MainWindow(bool smoke)
     {
-        this.demo = demo || smoke;
         this.smoke = smoke;
         ExitCode = smoke ? 1 : 0;
         Text = "CamQuay 镜港 · 安防交付助手";
@@ -80,7 +79,7 @@ internal sealed class MainWindow : Form
             await view.EnsureCoreWebView2Async(env);
             if (stopping) return;
             ConfigureView(env, web);
-            engine = Engine.Start(root, folder, demo);
+            engine = Engine.Start(root, folder, demo: smoke);
             _ = ReadReplies(engine);
             view.CoreWebView2.Navigate(Request.Entry);
             if (smoke) await CaptureDemo();
@@ -143,22 +142,18 @@ internal sealed class MainWindow : Form
                 using (var response = JsonDocument.Parse(line))
                 {
                     var reply = response.RootElement;
-                    if (reply.TryGetProperty("ok", out var ok))
+                    if (reply.TryGetProperty("ok", out var ok) && ok.GetBoolean() &&
+                        reply.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Object)
                     {
-                        if (ok.GetBoolean() && reply.TryGetProperty("data", out var data) &&
-                            data.ValueKind == JsonValueKind.Object)
+                        // Verified IP changes and brand rule updates include a fresh inventory.
+                        var state = data.TryGetProperty("snapshot", out var snapshot) ? snapshot : data;
+                        if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out var devices)
+                            && devices.ValueKind == JsonValueKind.Array)
                         {
-                            // Verified IP changes and brand rule updates include a fresh inventory.
-                            var state = data.TryGetProperty("snapshot", out var snapshot) ? snapshot : data;
-                            if (state.ValueKind == JsonValueKind.Object && state.TryGetProperty("devices", out var devices)
-                                && devices.ValueKind == JsonValueKind.Array)
-                            {
-                                demo = state.GetProperty("demo").GetBoolean();
-                                previews.Update(state);
-                            }
+                            if (state.GetProperty("demo").GetBoolean() != smoke)
+                                throw new InvalidDataException("项目类型与启动模式不符。");
+                            previews.Update(state);
                         }
-                        if (modeRequest.HasValue && reply.GetProperty("id").GetInt64() == modeRequest)
-                            modeRequest = null;
                     }
                 }
                 view.CoreWebView2.PostWebMessageAsJson(line);
@@ -204,34 +199,27 @@ internal sealed class MainWindow : Form
             }
             if (request.IsPreview)
             {
-                if (modeRequest.HasValue && request.Action != "previewClose")
-                    throw new InvalidDataException("正在切换项目，请稍后重试。");
-                var result = await previews.Handle(request, this, demo, smoke);
+                var result = await previews.Handle(request, this, smoke);
                 Reply(new { id = request.Id, ok = true, data = result });
                 return;
             }
-            if (smoke && request.Action == "demo")
-                throw new InvalidDataException("自动验证仅限演示模式。");
-            if (modeRequest.HasValue)
-                throw new InvalidDataException("正在切换运行模式，请稍后重试。");
             if (request.Action == "interfaces")
             {
-                Reply(new { id = request.Id, ok = true, data = request.Interfaces(demo) });
+                Reply(new { id = request.Id, ok = true, data = request.Interfaces(smoke) });
                 return;
             }
             var line = request switch
             {
-                { IsNetwork: true } => request.PrepareNetwork(previews.Inventory, demo, PromptNetwork),
-                { IsConfig: true } => request.PrepareConfig(previews.Inventory, demo, PromptConfig),
-                _ => request.Prepare(ChooseFile, PromptLogin, demo)
+                { IsNetwork: true } => request.PrepareNetwork(previews.Inventory, smoke, PromptNetwork),
+                { IsConfig: true } => request.PrepareConfig(previews.Inventory, smoke, PromptConfig),
+                _ => request.Prepare(ChooseFile, PromptLogin, smoke)
             };
             if (line is null)
             {
                 Reply(new { id = request.Id, ok = true, data = (object?)null });
                 return;
             }
-            if (request.Action == "demo") modeRequest = request.Id;
-            if (request.Action is "demo" or "project" ||
+            if (request.Action == "project" ||
                 (request.Action == "state" && request.Payload.ContainsKey("project"))) previews.Dispose();
             await input.WaitAsync();
             try
@@ -273,12 +261,11 @@ internal sealed class MainWindow : Form
         if (smoke)
         {
             string testFile = action == "storageExport" ? "CamQuay-storage.xlsx" : "CamQuay-acceptance.xlsx";
-            return (action is "acceptanceExport" or "storageExport") && demo && !File.Exists(testFile)
+            return (action is "acceptanceExport" or "storageExport") && !File.Exists(testFile)
                 ? Path.GetFullPath(testFile) : null;
         }
         if (action is "backup" or "verifyBackup")
         {
-            if (demo) throw new InvalidDataException("演示模式不访问正式项目库。");
             using FileDialog backup = action == "verifyBackup"
                 ? new OpenFileDialog { Title = "只读校验项目库备份", CheckFileExists = true }
                 : new SaveFileDialog

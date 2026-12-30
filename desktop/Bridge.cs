@@ -180,7 +180,7 @@ internal sealed record Request(long Id, string Action, JsonObject Payload)
                     or "acceptance" or "acceptanceExport" or "adapters" or "setAdapter"
                     or "diagnostics" or "diagnosticsExport"
                     or "storage" or "storageExport" or "backup" or "verifyBackup"
-                    or "export" or "import" or "template" or "history" or "demo" or "login" &&
+                    or "export" or "import" or "template" or "history" or "login" &&
                 obj["payload"] is JsonObject payload &&
                 (action is not ("diagnostics" or "diagnosticsExport") || (obj.Count == 3 && payload.Count == 0)) &&
                 (action is not ("login" or "configInspect" or "configApply" or "networkInspect" or "networkApply"

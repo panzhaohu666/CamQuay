@@ -33,7 +33,6 @@ type Dialog =
   | 'login'
   | 'group'
   | 'project'
-  | 'demo'
   | 'remove'
   | 'check'
   | 'import'
@@ -356,8 +355,6 @@ export function workspace() {
         return readOne()
       case 'project':
         return mutate('project', { name: field.value }, '已创建项目')
-      case 'demo':
-        return mutate('demo', { enabled: !data.value.demo })
       case 'group':
         return mutate('group', { ids: keys, group: field.value }, '已更新分组')
       case 'regroup':

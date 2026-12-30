@@ -39,7 +39,6 @@ Source: "{#AppDir}\*"; DestDir: "{app}"; Flags: recursesubdirs onlyifdoesntexist
 
 [Icons]
 Name: "{group}\{#MenuName}"; Filename: "{app}\CamQuay.exe"; WorkingDir: "{app}"
-Name: "{group}\{#MenuName} · 演示"; Filename: "{app}\CamQuay.exe"; Parameters: "--demo"; WorkingDir: "{app}"
 Name: "{group}\{#MenuName} · 诊断"; Filename: "{app}\CamQuay.exe"; Parameters: "--diagnose"; WorkingDir: "{app}"
 
 [Messages]
@@ -51,7 +50,7 @@ ButtonInstall=安装(&I)
 ButtonCancel=取消
 ButtonFinish=完成(&F)
 WelcomeLabel1=安装 [name/ver]
-WelcomeLabel2=仅为当前用户安装，在开始菜单添加启动、演示和诊断入口。不会更改桌面快捷方式。%n%n运行需要 .NET 10 桌面运行时 x64 和 Microsoft Edge WebView2 Runtime。安装包不会联网下载或更改这些组件。%n%n各版本共享本机台账。更换版本前请先备份数据。
+WelcomeLabel2=仅为当前用户安装，在开始菜单添加启动和诊断入口。不会更改桌面快捷方式。%n%n运行需要 .NET 10 桌面运行时 x64 和 Microsoft Edge WebView2 Runtime。安装包不会联网下载或更改这些组件。%n%n各版本共享本机台账。更换版本前请先备份数据。
 WizardReady=确认安装位置
 ReadyLabel1=将为当前用户安装 [name/ver]。
 ReadyLabel2a=点击「安装」继续，或点击「上一步」查看说明。
@@ -63,7 +62,7 @@ PreparingDesc=正在检查 [name] 的安装条件。
 WizardInstalling=正在安装
 InstallingLabel=正在复制 [name] 的程序文件，请稍候。
 FinishedHeadingLabel=已安装 [name/ver]
-FinishedLabel=请从开始菜单启动。首次使用可选「演示」，运行异常时可选「诊断」。
+FinishedLabel=请从开始菜单启动。运行异常时可选「诊断」。
 UninstallAppTitle=卸载
 ConfirmUninstall=要卸载 %1 吗？%n%n将移除此版本的程序文件和开始菜单入口，保留本机台账。
 WizardUninstalling=正在卸载

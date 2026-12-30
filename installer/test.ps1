@@ -12,13 +12,14 @@ foreach ($rule in @(
     'DefaultDirName={#InstallPath}', 'DefaultGroupName={#MenuName}', 'UsePreviousGroup=no',
     'ExpandConstant(''{app}'')', 'ExpandConstant(''{group}'')',
     'function PrepareToInstall', 'RegKeyExists(HKCU', 'DirExists(', 'FileExists(',
-    'Parameters: "--demo"', 'Parameters: "--diagnose"'
+    'Name: "{group}\{#MenuName}"', 'Name: "{group}\{#MenuName} · 诊断"', 'Parameters: "--diagnose"'
 )) {
     if (!$scriptText.Contains($rule)) { throw "安装规则缺失 $rule" }
 }
 if ($scriptText -match '(?im)^\s*\[(Run|Registry|InstallDelete|UninstallDelete|UninstallRun)\]|\{\w*desktop\}|PrivilegesRequiredOverridesAllowed' -or
-    [regex]::Matches($scriptText, '(?im)^Name: "\{group\}\\').Count -ne 3) {
-    throw '应只有三个开始菜单入口，禁止自动运行、删除或变更权限。'
+    $scriptText -match '--demo|演示' -or
+    [regex]::Matches($scriptText, '(?im)^Name: "\{group\}\\').Count -ne 2) {
+    throw '开始菜单仅保留启动和诊断入口，禁止自动运行、删除或变更权限。'
 }
 
 $app = [IO.Path]::TrimEndingDirectorySeparator((Get-Item -LiteralPath $AppDir).FullName)

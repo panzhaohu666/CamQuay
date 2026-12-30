@@ -50,16 +50,16 @@ internal sealed class PreviewHost : IDisposable
             if (!inventory.Contains(channel.Target)) Close(id);
     }
 
-    internal async Task<object?> Handle(Request request, IWin32Window owner, bool demo, bool smoke)
+    internal async Task<object?> Handle(Request request, IWin32Window owner, bool smoke)
     {
         const string invalid = "无效的预览请求，请重新选择设备。";
         var payload = request.Payload;
         if (request.Action == "captureFrame")
         {
-            if (payload.Count != 1 || (smoke && !demo)) throw new InvalidDataException(invalid);
+            if (payload.Count != 1) throw new InvalidDataException(invalid);
             return SaveCapture(request.Field<string>("jpeg", invalid), owner, smoke);
         }
-        if (demo || smoke) throw new InvalidDataException("演示模式不连接现场设备。");
+        if (smoke) throw new InvalidDataException("自动验证不连接现场设备。");
         if (request.Action == "previewOpen")
         {
             var target = inventory.Confirm(payload);

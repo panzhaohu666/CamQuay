@@ -31,7 +31,6 @@ import {
   PencilLine,
   KeyRound,
   Play,
-  FlaskConical,
   CircleCheck,
   CircleAlert,
   History,
@@ -165,7 +164,6 @@ const dialogName = computed(
       login: loginDone.value ? '读取结果' : '登录读取设备信息',
       group: '批量分组',
       project: '新建项目',
-      demo: data.value.demo ? '退出演示模式' : '进入演示模式',
       remove: '移除台账记录',
       check: '确认检查名单',
       import: '确认导入清单',
@@ -186,7 +184,6 @@ const actionLabel = computed(
       remove: '确认移除',
       check: '开始检查',
       import: '确认导入',
-      demo: '切换模式',
       regroup: ungroup.value
         ? '确认取消分组'
         : groupSizes.value.has(destination.value) && destination.value
@@ -354,11 +351,8 @@ onMounted(() => {
           <Sun v-if="dark" /><Moon v-else />
         </button>
         <span class="mode" :class="{ sim: data.demo }"
-          ><i />{{ data.demo ? '演示模式 · 数据不保存' : '本地项目' }}</span
+          ><i />{{ data.demo ? '自动验证 · 模拟数据' : '本地项目' }}</span
         >
-        <button class="plain" :disabled="locked" @click="show('demo')">
-          <FlaskConical />{{ data.demo ? '退出演示' : '体验演示' }}
-        </button>
       </header>
       <main :inert="monitor.running && page !== 'monitor' && page !== 'video'">
         <div class="heading">
@@ -518,9 +512,6 @@ onMounted(() => {
                   <button @click="output('xlsx', true)"><Download />保存模板</button
                   ><button class="primary" @click="editor()"><Plus />添加设备</button>
                 </div>
-                <button v-if="!data.demo" class="link" @click="show('demo')">
-                  使用 100 台模拟设备体验 <ArrowRight />
-                </button>
               </div>
               <div v-else class="empty">
                 <Search />
@@ -728,13 +719,6 @@ onMounted(() => {
               maxlength="60"
               placeholder="例：滨江园区一期"
           /></label>
-          <p v-if="modal === 'demo'">
-            {{
-              data.demo
-                ? '演示期间的临时改动将丢弃，已导出的文件会保留。'
-                : '将载入 100 台模拟设备。演示项目只存在内存中，检查和接收公告均为本地模拟，退出后返回你的项目。'
-            }}
-          </p>
           <p v-if="modal === 'remove'">
             从「{{ projectName }}」移除以下
             {{ selected.length }} 条记录，此操作不能撤销。检查历史会保留，现场设备不受影响。
@@ -819,14 +803,14 @@ onMounted(() => {
             </p>
             <p>
               在台账勾选 1 至 100
-              台设备，进入「定时监测」确认名单。切换项目、切换演示模式或关闭程序会停止监测。
+              台设备，进入「定时监测」确认名单。切换项目或关闭程序会停止监测。
             </p>
             <p>
               在「视频预览」选择画面后点播放，填写本机台账中对应设备的 HTTPS MJPEG 或 JPEG
               路径。截图含设备信息，请妥善保管。离开预览页会停止播放。
             </p>
             <p>
-              「品牌适配」离线分析全项目，暂时停止定时监测，离开后恢复。品牌开关按项目独立生效，关闭程序后重置，演示开关在退出演示后重置。
+              「品牌适配」离线分析全项目，暂时停止定时监测，离开后恢复。品牌开关按项目独立生效，关闭程序后重置。
               仅当正式 HTTPS
               设备最近一次检查成功、自报品牌已识别且与型号无冲突、对应规则已启用时，才可在预览窗口手动填入参考路径。型号推断仅供参考，具体路径请核对设备说明书。
             </p>

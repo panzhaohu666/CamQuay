@@ -48,6 +48,8 @@ var bulk = Request.Parse(System.Text.Json.JsonSerializer.Serialize(new { id = 7,
 var data = JsonNode.Parse(bulk.Prepare((_, _) => null)!)!;
 Check(data["payload"]!["rows"]![999]!["name"]!.GetValue<string>() == "测试工程项目-1000", "千行记录被截断");
 foreach (var bad in new[] {
+    """{"id":1,"action":"demo","payload":{"enabled":true}}""",
+    """{"id":1,"action":"demo","payload":{"enabled":false}}""",
     """{"id":1,"action":"unknown","payload":{}}""",
     """{"id":1,"action":"save","payload":[]}""",
     """{"id":1,"action":"export","action":"state","payload":{}}""",
