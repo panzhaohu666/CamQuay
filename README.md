@@ -48,7 +48,7 @@ Get-FileHash -Algorithm SHA256 -LiteralPath ".\CamQuay-v1.1.1-setup-x64.exe"
 | 环境 | 结果与范围 |
 | --- | --- |
 | [Windows 自动验证](https://github.com/panzhaohu666/CamQuay/actions/runs/52718210738) | **v1.1.1 通过**。覆盖前端、引擎、桌面桥接、WebView2、独立自检和视频 HTTPS 回环，使用模拟设备。 |
-| [普通 Windows 11 桌面](KNOWN_ISSUES.md#01--v100-普通桌面已通过受限沙箱仍有两项失败) | **v1.0.0 便携版已验证**。独立自检和界面内自检均为 5/5，使用模拟台账。v1.1.1 在普通桌面的启动仍待实测。 |
+| [普通 Windows 11 桌面](KNOWN_ISSUES.md#01--v111-普通桌面已通过受限沙箱仍有两项失败) | **v1.1.1 便携版启动通过**。2026-12-31 在 Windows 11 x64（10.0.26300.10251）、.NET 10.0.12、WebView2 159.0.4402.78 下，独立自检 5/5 通过（退出码 `0`），无参数启动后正常显示本地项目的设备台账。 |
 | [受限沙箱](KNOWN_ISSUES.md#01--v100-普通桌面已通过受限沙箱仍有两项失败) | WebView2 初始化仍报 `0x8000FFFF`，视频 HTTPS 回环的证书加载问题仍未解决。 |
 | [厂商真机](KNOWN_ISSUES.md#04--多品牌识别与-jpeg-快照路径待实机核对) | 海康威视、大华、宇视的具体型号和固件均待真机验证。镜港未通过 ONVIF 认证。 |
 | [签名](KNOWN_ISSUES.md#03--windows-程序未进行-authenticode-签名)与[安装](KNOWN_ISSUES.md#06--v100-安装与卸载已在托管-windows-验证客户端普通账号待测) | 程序及安装包未签名。v1.1.1 在干净 Windows 10/11 普通账号下的安装与卸载仍待实测。 |
